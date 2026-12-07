@@ -11,12 +11,15 @@ struct WifiProfile {
   bool enterprise = false;
 };
 
+enum class WifiConnectionState { Idle, Connecting, Connected, Failed };
+
 void loadWifiConfig();
 bool beginWifi();
+void updateWifiConnection();
+WifiConnectionState wifiConnectionState();
 String wifiSsid();
 bool wifiIsEnterprise();
 WifiProfile currentWifiProfile();
-void normalizeWifiProfile();
 void setWifiProfile(const WifiProfile &profile);
 bool wifiProfileIsEmpty();
 void saveWifiProfile();

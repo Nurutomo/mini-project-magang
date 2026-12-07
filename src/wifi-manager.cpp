@@ -11,12 +11,38 @@ WifiProfile profile;
 Preferences preferences;
 bool applyRequested = false;
 bool scanRequested = false;
+// Bounded attempt: a dead AP or unreachable RADIUS server cannot pin "Connecting".
+constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 20000;
+constexpr uint32_t WIFI_DISCONNECT_SETTLE_MS = 500;
+WifiConnectionState connectionState = WifiConnectionState::Idle;
+uint32_t connectStartedMs = 0;
+
+void markConnecting() {
+  connectionState = WifiConnectionState::Connecting;
+  connectStartedMs = millis();
+}
+
+void markFailed() { connectionState = WifiConnectionState::Failed; }
+
+void markConnected() {
+  connectionState = WifiConnectionState::Connected;
+  Serial.printf("[wifi] connected SSID=%s IP=%s channel=%u\n", wifiSsid().c_str(),
+                WiFi.localIP().toString().c_str(), static_cast<unsigned>(WiFi.channel()));
+}
 
 void configureMaxTxPower() {
   constexpr int8_t maxTxPowerQuarterDbm = 78;
   const esp_err_t result = esp_wifi_set_max_tx_power(maxTxPowerQuarterDbm);
   if (result != ESP_OK)
     Serial.printf("[wifi] max TX power setup failed (%d)\n", static_cast<int>(result));
+}
+
+void configureWifiStation() {
+  WiFi.mode(WIFI_STA);
+  WiFi.persistent(false);      // Keep reconnect attempts out of NVS.
+  WiFi.setAutoReconnect(true); // Let the driver retry between manual attempts.
+  WiFi.setSleep(false);        // Modem sleep adds latency and drops for MQTT/ESP-NOW.
+  WiFi.setHostname("ussc-gateway");
 }
 
 const char *wifiReasonHint(wifi_err_reason_t reason) {
@@ -57,7 +83,6 @@ void logWifiStatus() {
 String wifiSsid() { return profile.ssid; }
 bool wifiIsEnterprise() { return profile.enterprise; }
 WifiProfile currentWifiProfile() { return profile; }
-void normalizeWifiProfile() { profile.enterprise = profile.ssid.equalsIgnoreCase("eduroam"); }
 void setWifiProfile(const WifiProfile &updatedProfile) { profile = updatedProfile; }
 bool wifiProfileIsEmpty() { return profile.ssid.isEmpty(); }
 void saveWifiProfile() {
@@ -68,6 +93,7 @@ void saveWifiProfile() {
   preferences.putString(WIFI_CONFIG_USERNAME_KEY, profile.username);
   preferences.putString(WIFI_CONFIG_IDENTITY_KEY, profile.identity);
   preferences.putString(WIFI_CONFIG_CA_CERT_KEY, profile.caCert);
+  preferences.putBool(WIFI_CONFIG_ENTERPRISE_KEY, profile.enterprise);
   preferences.end();
 }
 void clearSavedWifiProfile() {
@@ -87,7 +113,7 @@ void clearWifiScanRequest() { scanRequested = false; }
 
 void loadWifiConfig() {
   profile.ssid = WIFI_SSID;
-  profile.enterprise = profile.ssid.equalsIgnoreCase("eduroam");
+  profile.enterprise = WIFI_ENTERPRISE != 0 || profile.ssid.equalsIgnoreCase("eduroam");
   profile.password = profile.enterprise ? EDUROAM_PASSWORD : WIFI_PASSWORD;
   profile.username = EDUROAM_USERNAME;
   profile.identity = EDUROAM_IDENTITY;
@@ -99,7 +125,10 @@ void loadWifiConfig() {
     profile.username = preferences.getString(WIFI_CONFIG_USERNAME_KEY);
     profile.identity = preferences.getString(WIFI_CONFIG_IDENTITY_KEY);
     profile.caCert = preferences.getString(WIFI_CONFIG_CA_CERT_KEY);
-    profile.enterprise = profile.ssid.equalsIgnoreCase("eduroam");
+    // Profiles saved before the explicit flag existed were enterprise only for eduroam.
+    profile.enterprise = preferences.isKey(WIFI_CONFIG_ENTERPRISE_KEY)
+        ? preferences.getBool(WIFI_CONFIG_ENTERPRISE_KEY)
+        : profile.ssid.equalsIgnoreCase("eduroam");
   }
   preferences.end();
   if (profile.enterprise && profile.identity.isEmpty()) profile.identity = profile.username;
@@ -108,18 +137,22 @@ void loadWifiConfig() {
 }
 
 bool beginWifi() {
+  configureWifiStation();
   configureMaxTxPower();
   logWifiStatus();
 #if defined(CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT) && CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT
-  // Eduroam is WPA2-Enterprise (typically PEAP/MSCHAPv2), not WPA2-PSK.
+  // WPA2-Enterprise (typically PEAP/MSCHAPv2), not WPA2-PSK.
   if (profile.enterprise) {
     if (profile.username.isEmpty() || profile.password.isEmpty()) {
-      Serial.println("[wifi] eduroam username/password missing");
+      Serial.println("[wifi] enterprise username/password missing");
+      markFailed();
       return false;
     }
     Serial.printf("[wifi] connecting WPA2-Enterprise SSID=%s identity=%s password=[set] ca=%s\n",
                   profile.ssid.c_str(), profile.identity.c_str(),
                   profile.caCert.isEmpty() ? "none" : "set");
+    WiFi.disconnect(false);
+    markConnecting();
     wl_status_t status;
     if (profile.caCert.isEmpty()) {
       status = WiFi.begin(profile.ssid.c_str(), WPA2_AUTH_PEAP, profile.identity.c_str(),
@@ -130,6 +163,7 @@ bool beginWifi() {
     }
     if (status == WL_CONNECT_FAILED) {
       Serial.println("[wifi] begin failed; driver rejected the enterprise profile");
+      markFailed();
       return false;
     }
     return true;
@@ -137,19 +171,53 @@ bool beginWifi() {
 #else
   if (profile.enterprise) {
     Serial.println("[wifi] enterprise support is unavailable in this build");
+    markFailed();
     return false;
   }
 #endif
   if (profile.ssid.isEmpty()) {
     Serial.println("[wifi] no SSID configured");
+    markFailed();
     return false;
   }
   Serial.printf("[wifi] WPA2-PSK SSID=%s password=%s\n", profile.ssid.c_str(),
                 profile.password.isEmpty() ? "[missing; open network only]" : "[set]");
+  WiFi.disconnect(false);
+  markConnecting();
   if (WiFi.begin(profile.ssid.c_str(), profile.password.c_str()) == WL_CONNECT_FAILED) {
     Serial.println("[wifi] begin failed; driver rejected the PSK profile");
+    markFailed();
     return false;
   }
   return true;
 }
+
+void updateWifiConnection() {
+  const bool connected = WiFi.status() == WL_CONNECTED;
+  switch (connectionState) {
+    case WifiConnectionState::Connecting:
+      // Give an in-flight disconnect a moment before trusting a stale status.
+      if (millis() - connectStartedMs < WIFI_DISCONNECT_SETTLE_MS) return;
+      if (connected) markConnected();
+      else if (millis() - connectStartedMs >= WIFI_CONNECT_TIMEOUT_MS) {
+        Serial.println("[wifi] connect timed out; retrying with backoff");
+        markFailed();
+        WiFi.disconnect(false);
+      }
+      break;
+    case WifiConnectionState::Connected:
+      if (!connected) {
+        Serial.println("[wifi] connection lost; allowing driver auto-reconnect");
+        markConnecting();
+      }
+      break;
+    case WifiConnectionState::Idle:
+    case WifiConnectionState::Failed:
+      // The driver's auto-reconnect may restore the link between attempts.
+      if (connected) markConnected();
+      break;
+  }
+}
+
+WifiConnectionState wifiConnectionState() { return connectionState; }
 #endif

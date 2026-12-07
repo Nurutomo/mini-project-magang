@@ -37,6 +37,8 @@ bool mqttConnected() { return mqttClient.connected(); }
 void initMqtt() {
   mqttClient.setServer(mqttHost.c_str(), mqttPort);
   mqttClient.setBufferSize(384);
+  // Do not let a dead broker block the mesh loop for the full 15 s default.
+  mqttClient.setSocketTimeout(5);
 }
 void disconnectMqtt() { mqttClient.disconnect(); }
 void serviceMqtt() { mqttClient.loop(); }

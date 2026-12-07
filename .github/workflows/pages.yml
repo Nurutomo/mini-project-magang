@@ -126,6 +126,16 @@ jobs:
           }
           EOF
           done
+          cat > dist/firmware/manifest.json <<EOF
+          {
+            "version": "0.2.1",
+            "gatewayEnvironments": ["gateway-esp32c3", "gateway-esp32classic"],
+            "builds": [
+              { "environment": "gateway-esp32c3", "chipFamily": "ESP32-C3", "manifest": "gateway-esp32c3/manifest.json" },
+              { "environment": "gateway-esp32classic", "chipFamily": "ESP32", "manifest": "gateway-esp32classic/manifest.json" }
+            ]
+          }
+          EOF
 
       - name: Configure Pages
         uses: actions/configure-pages@v5

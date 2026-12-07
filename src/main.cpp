@@ -12,6 +12,11 @@
 
 #include <WiFi.h>
 #include <Preferences.h>
+#if defined(DEVICE_ROLE_GATEWAY) && DEVICE_ROLE_GATEWAY
+#include <HTTPClient.h>
+#include <NetworkClientSecure.h>
+#include <Update.h>
+#endif
 #include <Wire.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
@@ -206,6 +211,132 @@ RTC_DATA_ATTR int64_t rtcBackupUnixTime = 0;
 RTC_DATA_ATTR uint64_t rtcBackupTimerUs = 0;
 RTC_DATA_ATTR bool rtcBackupValid = false;
 bool saveMeshConfig();
+void handleOtaCommand(String command);
+
+String gatewayFirmwareEnv() {
+#if CONFIG_IDF_TARGET_ESP32C3
+  return "gateway-esp32c3";
+#else
+  return "gateway-esp32classic";
+#endif
+}
+
+String gatewayFirmwareBaseUrl() {
+  String manifestUrl = OTA_MANIFEST_URL;
+  if (manifestUrl.isEmpty()) return "";
+  const int slash = manifestUrl.lastIndexOf('/');
+  if (slash < 0) return "";
+  return manifestUrl.substring(0, slash + 1) + gatewayFirmwareEnv() + "/";
+}
+
+void handleOtaCommand(String command) {
+  command.trim();
+  const bool apply = command == "ota apply";
+  if (!apply && command != "ota check") {
+    Serial.println("[ota] usage: ota check | ota apply");
+    return;
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("[ota] Wi-Fi is required");
+    return;
+  }
+  if (!strlen(OTA_ROOT_CA)) {
+    Serial.println("[ota] configure OTA_ROOT_CA with the trusted Pages root CA before enabling OTA");
+    return;
+  }
+  const String baseUrl = gatewayFirmwareBaseUrl();
+  if (baseUrl.isEmpty()) {
+    Serial.println("[ota] OTA_MANIFEST_URL is not configured");
+    return;
+  }
+  NetworkClientSecure secureClient;
+  secureClient.setCACert(OTA_ROOT_CA);
+  HTTPClient http;
+  http.setTimeout(15000);
+  if (!http.begin(secureClient, String(OTA_MANIFEST_URL))) {
+    Serial.println("[ota] cannot start manifest request");
+    return;
+  }
+  const int status = http.GET();
+  if (status != HTTP_CODE_OK) {
+    Serial.printf("[ota] manifest request failed: HTTP %d\n", status);
+    http.end();
+    return;
+  }
+  JsonDocument index;
+  const DeserializationError indexError = deserializeJson(index, http.getStream());
+  http.end();
+  const String expectedChip = gatewayFirmwareEnv().endsWith("esp32c3") ? "ESP32-C3" : "ESP32";
+  String relativeManifest;
+  for (JsonObject build : index["builds"].as<JsonArray>()) {
+    if (String(build["environment"] | "") == gatewayFirmwareEnv() &&
+        String(build["chipFamily"] | "") == expectedChip) {
+      relativeManifest = build["manifest"] | "";
+      break;
+    }
+  }
+  if (indexError || relativeManifest != gatewayFirmwareEnv() + "/manifest.json") {
+    Serial.println("[ota] no matching gateway image in Pages index");
+    return;
+  }
+  HTTPClient manifestHttp;
+  manifestHttp.setTimeout(15000);
+  if (!manifestHttp.begin(secureClient, baseUrl + "manifest.json") || manifestHttp.GET() != HTTP_CODE_OK) {
+    manifestHttp.end();
+    Serial.println("[ota] matching firmware manifest unavailable");
+    return;
+  }
+  JsonDocument manifest;
+  const DeserializationError jsonError = deserializeJson(manifest, manifestHttp.getStream());
+  manifestHttp.end();
+  const String chip = manifest["builds"][0]["chipFamily"] | "";
+  const String imagePath = manifest["builds"][0]["parts"][2]["path"] | "";
+  const int offset = manifest["builds"][0]["parts"][2]["offset"] | -1;
+  if (jsonError || chip != expectedChip || imagePath != "firmware.bin" || offset != 65536) {
+    Serial.println("[ota] invalid or mismatched gateway manifest; no update applied");
+    return;
+  }
+  Serial.printf("[ota] %s firmware %s; current %s\n", gatewayFirmwareEnv().c_str(),
+                (const char *)(manifest["version"] | "unknown"), FW_VERSION);
+  if (!apply) return;
+  const String imageUrl = baseUrl + imagePath;
+  if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+    Serial.printf("[ota] cannot begin update (%u)\n", Update.getError());
+    return;
+  }
+  HTTPClient image;
+  image.setTimeout(30000);
+  if (!image.begin(secureClient, imageUrl)) {
+    Update.abort();
+    Serial.println("[ota] cannot start firmware request");
+    return;
+  }
+  const int imageStatus = image.GET();
+  if (imageStatus != HTTP_CODE_OK) {
+    image.end();
+    Update.abort();
+    Serial.printf("[ota] firmware request failed: HTTP %d\n", imageStatus);
+    return;
+  }
+  const int expectedLength = image.getSize();
+  if (expectedLength <= 0) {
+    image.end();
+    Update.abort();
+    Serial.println("[ota] invalid firmware length");
+    return;
+  }
+  const size_t written = Update.writeStream(image.getStream());
+  image.end();
+  if (written != static_cast<size_t>(expectedLength) || !Update.end(true)) {
+    Serial.printf("[ota] firmware write failed (%u of %d bytes)\n",
+                  static_cast<unsigned>(written), expectedLength);
+    Update.abort();
+    return;
+  }
+  Serial.println("[ota] update complete; restarting gateway");
+  delay(500);
+  ESP.restart();
+}
 
 void handleMeshCommand(String command) {
   command.trim();
@@ -892,6 +1023,9 @@ void relayQueuedPackets() {
 bool gatewayWifiWasConnected = false;
 uint8_t gatewayRadioChannel = ESPNOW_CHANNEL;
 uint32_t lastWifiReconnectAttempt = 0;
+constexpr uint32_t WIFI_RECONNECT_MIN_MS = 5000;
+constexpr uint32_t WIFI_RECONNECT_MAX_MS = 60000;
+uint32_t wifiReconnectDelayMs = WIFI_RECONNECT_MIN_MS;
 struct QueueItem { TelemetryPacket packet; int8_t rssi; };
 QueueItem queueItems[GATEWAY_QUEUE_SIZE];
 using NodeDisplayInfo = GatewayDisplayNode;
@@ -1147,6 +1281,7 @@ void setup() {
 #if defined(DEVICE_ROLE_GATEWAY) && DEVICE_ROLE_GATEWAY
   loadMeshConfig();
   setMeshCommandHandler(handleMeshCommand);
+  setOtaCommandHandler(handleOtaCommand);
   loadWifiConfig();
   loadMqttConfig();
   initMqtt();
@@ -1188,14 +1323,9 @@ void setup() {
   if (wifiProfileIsEmpty()) {
     Serial.println("[wifi] no profile configured; use 'wifi set ...' then 'wifi save' and 'wifi apply'");
   } else if (beginWifi()) {
-    const uint32_t started = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - started < 30000) {
-      delay(250);
-#if FEATURE_OLED
-      updateGatewayDisplay(gatewayDisplaySnapshot());
-#endif
-    }
+    Serial.printf("[wifi] connecting in background; ESP-NOW starts on channel %u\n", runtimeMeshChannel);
   }
+  updateWifiConnection();
   if (WiFi.status() == WL_CONNECTED) {
     gatewayWifiWasConnected = true;
     gatewayRadioChannel = static_cast<uint8_t>(WiFi.channel());
@@ -1207,7 +1337,8 @@ void setup() {
   } else {
     lastWifiReconnectAttempt = millis();
     gatewayRadioChannel = ESPNOW_CHANNEL;
-    Serial.printf("[gateway] Wi-Fi unavailable; ESP-NOW channel=%u; MQTT disabled until Wi-Fi joins\n", gatewayRadioChannel);
+    Serial.printf("[gateway] Wi-Fi connecting in background; ESP-NOW channel=%u; MQTT starts after association\n",
+                  gatewayRadioChannel);
   }
   gatewayRadioChannel = WiFi.status() == WL_CONNECTED
       ? static_cast<uint8_t>(WiFi.channel()) : runtimeMeshChannel;
@@ -1255,6 +1386,8 @@ void loop() {
     clearWifiScanRequest();
     Serial.println("[wifi] scanning 2.4 GHz networks...");
     Serial.println("WIFI_SCAN_BEGIN");
+    const bool meshWasRunning = esp_now_deinit() == ESP_OK;
+    if (!meshWasRunning) Serial.println("[wifi] ESP-NOW stop failed before scan");
     const int16_t count = WiFi.scanNetworks(false, true);
     if (count < 0) {
       Serial.printf("[wifi] scan failed (%d)\n", count);
@@ -1278,6 +1411,17 @@ void loop() {
       Serial.println("WIFI_SCAN_DONE");
     }
     WiFi.scanDelete();
+    const uint8_t activeChannel = WiFi.status() == WL_CONNECTED
+        ? static_cast<uint8_t>(WiFi.channel()) : gatewayRadioChannel;
+    if (meshWasRunning && activeChannel >= 1 && activeChannel <= 13 &&
+        initMeshRadio(activeChannel)) {
+      gatewayRadioChannel = activeChannel;
+      esp_now_register_recv_cb(onGatewayReceive);
+      gatewayNextBeaconAt = millis();
+      Serial.printf("[wifi] ESP-NOW restored on channel %u after scan\n", activeChannel);
+    } else if (meshWasRunning) {
+      Serial.println("[wifi] ERROR: ESP-NOW could not be restored after scan");
+    }
   }
   const uint32_t meshNow = millis();
   if (wifiScanRequestPending()) {
@@ -1336,29 +1480,14 @@ void loop() {
   }
   if (takeWifiApplyRequest()) {
     disconnectMqtt();
-    if (WiFi.status() == WL_CONNECTED) { WiFi.disconnect(false, false); delay(100); }
-    normalizeWifiProfile();
-    if (beginWifi()) {
-      Serial.printf("[wifi] connecting SSID=%s; waiting up to 30s\n", wifiSsid().c_str());
-      uint32_t started = millis();
-      while (WiFi.status() != WL_CONNECTED && millis() - started < 30000) delay(250);
-      if (WiFi.status() == WL_CONNECTED) {
-        gatewayRadioChannel = static_cast<uint8_t>(WiFi.channel()); gatewayWifiWasConnected = true;
-        esp_now_deinit();
-        if (initMeshRadio(gatewayRadioChannel)) {
-          esp_now_register_recv_cb(onGatewayReceive);
-          gatewayNextWindowAt = millis() + runtimeSensorIntervalMs;
-          gatewayWindowActive = false;
-          gatewayWindowOpenedAt = 0;
-          gatewayNextBeaconAt = millis();
-        }
-        configTime(0, 0, NTP_SERVER_1, NTP_SERVER_2);
-        markNtpSyncStarted();
-        Serial.printf("[wifi] connected IP=%s channel=%u; NTP and ESP-NOW restarted\n", WiFi.localIP().toString().c_str(), gatewayRadioChannel);
-      } else Serial.println("[wifi] failed; see the reason code above (SSID coverage vs. credentials)");
-    }
+    gatewayWifiWasConnected = false;
+    wifiReconnectDelayMs = WIFI_RECONNECT_MIN_MS;
+    lastWifiReconnectAttempt = millis();
+    if (beginWifi()) Serial.printf("[wifi] connecting SSID=%s; retry window=%lu ms\n", wifiSsid().c_str(), static_cast<unsigned long>(WIFI_RECONNECT_MIN_MS));
   }
-  if (WiFi.status() == WL_CONNECTED) {
+  updateWifiConnection();
+  if (wifiConnectionState() == WifiConnectionState::Connected) {
+    wifiReconnectDelayMs = WIFI_RECONNECT_MIN_MS;
     if (!gatewayWifiWasConnected) {
       gatewayWifiWasConnected = true;
       const uint8_t newChannel = static_cast<uint8_t>(WiFi.channel());
@@ -1381,15 +1510,17 @@ void loop() {
     reconnectMqtt();
   } else {
     gatewayWifiWasConnected = false;
-    // Only re-issue a connection once the driver reports a finished (failed)
-    // attempt; disconnecting mid-attempt aborts otherwise healthy retries.
-    const wl_status_t wifiStatus = WiFi.status();
-    const bool attemptFinished = wifiStatus != WL_IDLE_STATUS &&
-        wifiStatus != WL_SCAN_COMPLETED && wifiStatus != WL_CONNECTED;
-    if (!wifiProfileIsEmpty() && attemptFinished &&
-        millis() - lastWifiReconnectAttempt >= 15000) {
+    // Only re-issue a connection once the attempt timed out or failed;
+    // restarting a healthy in-flight attempt only delays association.
+    const bool retryAllowed = wifiConnectionState() == WifiConnectionState::Failed ||
+        wifiConnectionState() == WifiConnectionState::Idle;
+    if (!wifiProfileIsEmpty() && retryAllowed &&
+        millis() - lastWifiReconnectAttempt >= wifiReconnectDelayMs) {
       lastWifiReconnectAttempt = millis();
+      Serial.printf("[wifi] reconnecting; next retry backoff=%lu ms\n",
+                    static_cast<unsigned long>(wifiReconnectDelayMs));
       beginWifi();
+      wifiReconnectDelayMs = min(wifiReconnectDelayMs * 2UL, WIFI_RECONNECT_MAX_MS);
     }
   }
   pollTimeSync();
