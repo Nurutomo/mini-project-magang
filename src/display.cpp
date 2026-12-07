@@ -83,8 +83,9 @@ void updateGatewayDisplay(const GatewayDisplaySnapshot &snapshot, bool force) {
       else gatewayDisplay.println("Light: --");
       if (packet.flags & FLAG_NTC_VALID) gatewayDisplay.printf("Battery: %.1f C\n", packet.batteryTempCentiC / 100.0f);
       else gatewayDisplay.println("Battery: --");
+      if (packet.flags & FLAG_PANEL_NTC_VALID) gatewayDisplay.printf("Panel: %.1f C\n", packet.panelTempCentiC / 100.0f);
+      else gatewayDisplay.println("Panel: --");
       if (packet.flags & FLAG_BATTERY_VALID) gatewayDisplay.printf("Voltage: %.2f V\n", packet.batteryMilliVolts / 1000.0f);
-      else if (packet.flags & FLAG_WIND_VALID) gatewayDisplay.printf("Wind input: %.2f V\n", packet.windMilliVolts / 1000.0f);
       else gatewayDisplay.println("Voltage: --");
       gatewayDisplay.printf("Seq:%lu age:%lus\n", static_cast<unsigned long>(packet.sequence),
                             static_cast<unsigned long>((now - node.lastSeenMs) / 1000));

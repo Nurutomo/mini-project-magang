@@ -5,9 +5,9 @@
 
 // Versioned application packet shared by sensor/relay nodes and gateway.
 static constexpr uint8_t TELEMETRY_MAGIC = 0xA7;
-static constexpr uint8_t TELEMETRY_VERSION = 3;
+static constexpr uint8_t TELEMETRY_VERSION = 4;
 static constexpr size_t NODE_ID_MAX_LEN = 20;
-static constexpr size_t TELEMETRY_WIRE_SIZE = 63;
+static constexpr size_t TELEMETRY_WIRE_SIZE = 64;
 
 struct __attribute__((packed)) TelemetryPacket {
   uint8_t magic;
@@ -15,13 +15,14 @@ struct __attribute__((packed)) TelemetryPacket {
   char nodeId[NODE_ID_MAX_LEN];
   uint32_t sequence;
   uint32_t uptimeMs;
+  uint8_t attempt;  // Incremented on every retransmission; lets relays forward retries.
   uint8_t hop;
   uint8_t ttl;
   uint8_t flags;
   uint32_t luxCenti;
   int16_t batteryTempCentiC;
   uint16_t batteryMilliVolts;
-  uint16_t windMilliVolts;
+  int16_t panelTempCentiC;
   char from[NODE_ID_MAX_LEN];
 };
 
@@ -31,8 +32,26 @@ static_assert(sizeof(TelemetryPacket) == TELEMETRY_WIRE_SIZE,
 static constexpr uint8_t FLAG_LUX_VALID = 1 << 0;
 static constexpr uint8_t FLAG_NTC_VALID = 1 << 1;
 static constexpr uint8_t FLAG_BATTERY_VALID = 1 << 2;
-static constexpr uint8_t FLAG_WIND_VALID = 1 << 3;
+static constexpr uint8_t FLAG_PANEL_NTC_VALID = 1 << 3;
 static constexpr uint8_t FLAG_RELAYED = 1 << 4;
+
+// Broadcast ACK from the gateway, relayed back to the originating sensor.
+// The sensor removes a sample from its queue only after this frame arrives.
+static constexpr uint8_t ACK_MAGIC = 0xC6;
+static constexpr uint8_t ACK_VERSION = 1;
+static constexpr size_t ACK_WIRE_SIZE = 49;
+static constexpr uint8_t FLAG_ACK_RELAYED = 1 << 0;
+struct __attribute__((packed)) AckPacket {
+  uint8_t magic;
+  uint8_t version;
+  char target[NODE_ID_MAX_LEN];
+  uint32_t sequence;
+  uint8_t attempt;
+  char fromId[NODE_ID_MAX_LEN];
+  uint8_t ttl;
+  uint8_t flags;
+};
+static_assert(sizeof(AckPacket) == ACK_WIRE_SIZE, "Unexpected ACK layout");
 
 // Repeated gateway broadcast. remaining_sleep_ms is the time to the next
 // synchronized sensor window, measured when the beacon is assembled.
@@ -93,6 +112,15 @@ inline bool isValidTelemetryPacket(const uint8_t *data, size_t len) {
   if (packet->nodeId[NODE_ID_MAX_LEN - 1] != '\0' || packet->nodeId[0] == '\0' ||
       packet->from[NODE_ID_MAX_LEN - 1] != '\0' || packet->from[0] == '\0') return false;
   return packet->ttl <= 8 && packet->hop <= 8;
+}
+
+inline bool isValidAckPacket(const uint8_t *data, size_t len) {
+  if (data == nullptr || len != sizeof(AckPacket)) return false;
+  const auto *ack = reinterpret_cast<const AckPacket *>(data);
+  return ack->magic == ACK_MAGIC && ack->version == ACK_VERSION &&
+         ack->target[NODE_ID_MAX_LEN - 1] == '\0' && ack->target[0] != '\0' &&
+         ack->fromId[NODE_ID_MAX_LEN - 1] == '\0' && ack->fromId[0] != '\0' &&
+         ack->ttl <= 8;
 }
 
 inline TelemetryPacket makeEmptyTelemetry() {

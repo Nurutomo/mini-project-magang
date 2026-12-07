@@ -66,7 +66,7 @@ void publishPacket(const TelemetryPacket &packet, int8_t rssi) {
   if (packet.flags & FLAG_LUX_VALID) doc["lx"] = packet.luxCenti / 100.0f;
   if (packet.flags & FLAG_NTC_VALID) doc["tc"] = packet.batteryTempCentiC / 100.0f;
   if (packet.flags & FLAG_BATTERY_VALID) doc["bv"] = packet.batteryMilliVolts / 1000.0f;
-  if (packet.flags & FLAG_WIND_VALID) doc["wv"] = packet.windMilliVolts / 1000.0f;
+  if (packet.flags & FLAG_PANEL_NTC_VALID) doc["ptc"] = packet.panelTempCentiC / 100.0f;
   doc["s"] = packet.sequence;
   doc["h"] = packet.hop;
   doc["r"] = rssi;

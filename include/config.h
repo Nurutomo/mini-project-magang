@@ -43,14 +43,22 @@
 #define NODE_DEEP_SLEEP 1
 #endif
 
-// Many ESP32-C3 SuperMini boards wire an active-low onboard LED to GPIO8.
-// I2C defaults to GPIO6/7 to avoid the LED conflict; verify the actual
-// board revision and sensor wiring before use.
+// Standard ESP32-C3 I2C pins are GPIO8 (SDA) and GPIO9 (SCL). Some boards put
+// the onboard LED on GPIO8, so the status LED is disabled when it shares an
+// I2C pin; verify the actual board revision and sensor wiring before use.
 #ifndef I2C_SDA_PIN
-#define I2C_SDA_PIN 6
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+#define I2C_SDA_PIN 8
+#else
+#define I2C_SDA_PIN 21
+#endif
 #endif
 #ifndef I2C_SCL_PIN
-#define I2C_SCL_PIN 7
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+#define I2C_SCL_PIN 9
+#else
+#define I2C_SCL_PIN 22
+#endif
 #endif
 #ifndef STATUS_LED_PIN
 #define STATUS_LED_PIN 8
@@ -68,8 +76,8 @@
 #ifndef NTC_ADC_PIN
 #define NTC_ADC_PIN 0
 #endif
-#ifndef WIND_ADC_PIN
-#define WIND_ADC_PIN 1
+#ifndef PANEL_NTC_ADC_PIN
+#define PANEL_NTC_ADC_PIN 1
 #endif
 #ifndef BATTERY_ADC_PIN
 #define BATTERY_ADC_PIN 3
@@ -95,13 +103,8 @@
 #define NTC_BETA 3950.0f
 #endif
 
-// Divider output only (not converted to wind speed without calibration).
-#ifndef WIND_DIVIDER_RATIO
-#define WIND_DIVIDER_RATIO 2.0f
-#endif
-#ifndef FEATURE_WIND_ADC
-#define FEATURE_WIND_ADC 1
-#endif
+// The second NTC on PANEL_NTC_ADC_PIN measures solar-panel temperature and
+// shares the NTC_* calibration constants.
 #ifndef FEATURE_BATTERY_SENSE
 #define FEATURE_BATTERY_SENSE 1
 #endif
@@ -254,7 +257,7 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
 #define NTP_SERVER_2 "time.google.com"
 #endif
 #ifndef GATEWAY_QUEUE_SIZE
-#define GATEWAY_QUEUE_SIZE 16
+#define GATEWAY_QUEUE_SIZE 32
 #endif
 #ifndef GATEWAY_DEDUP_SIZE
 #define GATEWAY_DEDUP_SIZE 32
@@ -264,4 +267,33 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
 #endif
 #ifndef RELAY_JITTER_MS
 #define RELAY_JITTER_MS 120
+#endif
+// Broadcast ESP-NOW has no retransmission, so relays repeat each frame.
+#ifndef RELAY_FORWARD_REPEATS
+#define RELAY_FORWARD_REPEATS 2
+#endif
+#ifndef RELAY_FORWARD_GAP_MS
+#define RELAY_FORWARD_GAP_MS 15
+#endif
+#ifndef RELAY_SEND_TIMEOUT_MS
+#define RELAY_SEND_TIMEOUT_MS 50
+#endif
+#ifndef RELAY_SEND_ATTEMPTS
+#define RELAY_SEND_ATTEMPTS 3
+#endif
+#ifndef RELAY_RETRY_BACKOFF_MS
+#define RELAY_RETRY_BACKOFF_MS 50
+#endif
+// Sensor samples stay queued until the gateway ACKs them.
+#ifndef SENSOR_TX_TIMEOUT_MS
+#define SENSOR_TX_TIMEOUT_MS 80
+#endif
+#ifndef ACK_WAIT_MS
+#define ACK_WAIT_MS 900
+#endif
+#ifndef BULK_SEND_GAP_MS
+#define BULK_SEND_GAP_MS 5
+#endif
+#ifndef UNSENT_SAMPLE_CAPACITY
+#define UNSENT_SAMPLE_CAPACITY 16
 #endif

@@ -65,10 +65,10 @@
 // BH1750 I2C address is usually 0x23 (ADDR low) or 0x5C (ADDR high).
 #define BH1750_I2C_ADDRESS 0x23
 
-// Verify each ratio with the exact resistors used.
-#define WIND_DIVIDER_RATIO 2.0f
+// Verify the divider ratio with the exact resistors used.
 #define BATTERY_DIVIDER_RATIO 2.0f
 
+// Both NTCs (battery and solar panel) use these thermistor constants.
 // Verify against the thermistor datasheet.
 #define NTC_BETA 3950.0f
 

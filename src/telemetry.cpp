@@ -37,11 +37,18 @@ TelemetryPacket collectTelemetry() {
     packet.luxCenti = static_cast<uint32_t>(constrain(lux * 100.0f, 0.0f, 42949672.0f));
   }
 
-  bool ntcValid = false;
-  const float tempC = readNtcCelsius(ntcValid);
-  if (ntcValid) {
+  bool batteryNtcValid = false;
+  const float batteryTempC = readNtcCelsius(NTC_ADC_PIN, batteryNtcValid);
+  if (batteryNtcValid) {
     packet.flags |= FLAG_NTC_VALID;
-    packet.batteryTempCentiC = static_cast<int16_t>(constrain(tempC * 100.0f, -32768.0f, 32767.0f));
+    packet.batteryTempCentiC = static_cast<int16_t>(constrain(batteryTempC * 100.0f, -32768.0f, 32767.0f));
+  }
+
+  bool panelNtcValid = false;
+  const float panelTempC = readNtcCelsius(PANEL_NTC_ADC_PIN, panelNtcValid);
+  if (panelNtcValid) {
+    packet.flags |= FLAG_PANEL_NTC_VALID;
+    packet.panelTempCentiC = static_cast<int16_t>(constrain(panelTempC * 100.0f, -32768.0f, 32767.0f));
   }
 
 #if FEATURE_BATTERY_SENSE
@@ -49,14 +56,6 @@ TelemetryPacket collectTelemetry() {
   if (isfinite(batteryV) && batteryV > 0.1f && batteryV < 6.0f) {
     packet.flags |= FLAG_BATTERY_VALID;
     packet.batteryMilliVolts = static_cast<uint16_t>(constrain(batteryV * 1000.0f, 0.0f, 65535.0f));
-  }
-#endif
-
-#if FEATURE_WIND_ADC
-  const float windV = readAdcMillivolts(WIND_ADC_PIN) * WIND_DIVIDER_RATIO / 1000.0f;
-  if (isfinite(windV) && windV >= 0.0f && windV <= 6.0f) {
-    packet.flags |= FLAG_WIND_VALID;
-    packet.windMilliVolts = static_cast<uint16_t>(constrain(windV * 1000.0f, 0.0f, 65535.0f));
   }
 #endif
   return packet;

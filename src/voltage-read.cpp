@@ -41,8 +41,8 @@ bool readBh1750(float &lux) {
   return isfinite(lux) && lux >= 0.0f && lux <= 200000.0f;
 }
 
-float readNtcCelsius(bool &valid) {
-  const float mv = readAdcMillivolts(NTC_ADC_PIN);
+float readNtcCelsius(uint8_t pin, bool &valid) {
+  const float mv = readAdcMillivolts(pin);
   const float vref = ADC_REFERENCE_MV;
   if (mv <= 1 || mv >= vref - 1 || NTC_BETA <= 0.0f) {
     valid = false;

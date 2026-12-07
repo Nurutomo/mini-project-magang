@@ -56,17 +56,32 @@ void printHelp() {
   Serial.println("[help] The firmware does not echo commands; your terminal may.");
 }
 
+bool isTokenField(const String &value, size_t maxLength) {
+  if (value.isEmpty() || value.length() > maxLength) return false;
+  for (size_t i = 0; i < value.length(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(value[i]);
+    if (c <= 0x20 || c == 0x7F) return false; // No spaces, newlines, or control chars.
+  }
+  return true;
+}
+
 bool parseEnterpriseProfile(const String &fields, WifiProfile &profile) {
   String tokens[4];
-  String rest = fields;
   uint8_t count = 0;
-  while (rest.length() && count < 4) {
-    const int split = rest.indexOf(' ');
-    tokens[count++] = split < 0 ? rest : rest.substring(0, split);
-    if (split < 0) rest = "";
-    else { rest = rest.substring(split + 1); rest.trim(); }
+  size_t pos = 0;
+  while (pos < fields.length() && count < 4) {
+    while (pos < fields.length() && isspace(static_cast<unsigned char>(fields[pos]))) ++pos;
+    if (pos >= fields.length()) break;
+    const size_t start = pos;
+    while (pos < fields.length() && !isspace(static_cast<unsigned char>(fields[pos]))) ++pos;
+    tokens[count++] = fields.substring(start, pos);
   }
-  if (count < 3 || (count > 3 && tokens[3].isEmpty()) || !rest.isEmpty()) {
+  bool tooManyFields = false;
+  while (pos < fields.length()) {
+    if (!isspace(static_cast<unsigned char>(fields[pos]))) { tooManyFields = true; break; }
+    ++pos;
+  }
+  if (count < 3 || tooManyFields) {
     Serial.println("[wifi] usage: wifi enterprise <ssid> <username> <password> [identity]");
     return false;
   }
@@ -74,11 +89,9 @@ bool parseEnterpriseProfile(const String &fields, WifiProfile &profile) {
   const String &username = tokens[1];
   const String &password = tokens[2];
   const String &identity = count > 3 ? tokens[3] : username;
-  if (ssid.isEmpty() || ssid.length() > 32 || ssid.indexOf(' ') >= 0 ||
-      username.isEmpty() || username.length() > 128 ||
-      password.isEmpty() || password.length() > 63 ||
-      identity.isEmpty() || identity.length() > 128) {
-    Serial.println("[wifi] invalid enterprise fields; SSID<=32, username/identity<=128, password 1..63, no spaces");
+  if (!isTokenField(ssid, 32) || !isTokenField(username, 128) ||
+      !isTokenField(password, 63) || !isTokenField(identity, 128)) {
+    Serial.println("[wifi] invalid enterprise fields; each field must be one token (no spaces/newlines); SSID<=32, username/identity<=128, password 1..63");
     return false;
   }
   profile.ssid = ssid;

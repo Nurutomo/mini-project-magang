@@ -1,14 +1,14 @@
 # Prototipe Monitoring Lingkungan Berbasis Node Sensor Surya
 
-Implementasi **baru dari nol** untuk prototipe proposal yang diperluas sesuai diagram arsitektur: panel surya 6 V/1 W, BH1750, NTC baterai, input anemometer analog, beberapa ESP32-C3 SuperMini dengan ESP-NOW relay, dan gateway MQTT. Keputusan penggunaan panel/charger/regulator serta sensor angin harus tetap diverifikasi terhadap komponen aktual dan pembimbing.
+Implementasi **baru dari nol** untuk prototipe proposal yang diperluas sesuai diagram arsitektur: panel surya 6 V/1 W, BH1750, dua NTC untuk baterai dan panel surya, beberapa ESP32-C3 SuperMini dengan ESP-NOW relay, dan gateway MQTT. Keputusan penggunaan panel/charger/regulator serta pemasangan sensor harus tetap diverifikasi terhadap komponen aktual dan pembimbing.
 
 ## Konteks proposal
 
-- **Node sensor:** ESP32-C3 SuperMini, sensor cahaya digital BH1750, NTC 10 kΩ untuk suhu baterai, input ADC dari anemometer dinamo melalui rangkaian proteksi, dan pemantauan tegangan baterai opsional.
+- **Node sensor:** ESP32-C3 SuperMini, sensor cahaya digital BH1750, dua NTC 10 kΩ untuk suhu baterai dan panel surya, dan pemantauan tegangan baterai opsional.
 - **Catu daya yang diusulkan:** panel surya 6 V/1 W, dioda Schottky 1N5819, TP4056, baterai 18650 3,7 V, dan regulator HT7333 3,3 V. Susunan dan kompatibilitasnya perlu diverifikasi sebelum dirakit.
 - **Jaringan lokal:** topologi broadcast ESP-NOW dengan image firmware `sensor-relay` (mengukur sekaligus me-relay) dan relay aplikasi terbatas oleh deduplikasi serta TTL/hop.
 - **Gateway:** ESP32 menerima paket dan menerbitkan payload JSON ke broker MQTT melalui Wi-Fi.
-- **Web:** dashboard statis menerima pesan melalui MQTT over WebSocket dan menampilkan lux, suhu baterai, tegangan baterai, tegangan input anemometer, serta daftar node.
+- **Web:** dashboard statis menerima pesan melalui MQTT over WebSocket dan menampilkan lux, suhu baterai dan panel surya, tegangan baterai, serta daftar node.
 
 Folder ini adalah **prototipe evaluatif**, bukan sistem operasional atau instalasi kampus. Kebutuhan proyek, komponen, rentang pengukuran, lokasi uji, frekuensi sampling, broker, dan kriteria penerimaan perlu disepakati dengan Direktorat UNESA Smart and Sustainability Campus (USSC). Tidak ada asumsi bahwa mitra telah menyetujui proyek atau menyediakan jaringan/fasilitas.
 
@@ -41,7 +41,7 @@ pio run -e sensor-relay-esp32classic # sensor + relay untuk ESP32 klasik
 pio device monitor -b 115200
 ```
 
-Default `pio run` membangun `gateway-esp32c3`. Gateway menampilkan status koneksi Wi-Fi/SSID, MQTT, jumlah node yang aktif, dan statistik paket pada OLED SSD1306 I2C 128×64 (alamat default `0x3C`). Jika ada lebih dari satu node, layar berganti tiap 5 detik antara status gateway dan halaman tiap node yang berisi lux, suhu, tegangan, RSSI ESP-NOW, hop, nomor urut, serta usia data. Node dianggap aktif bila paket diterima dalam tiga interval sampling. Estimasi jarak tidak ditampilkan karena RSSI saja tidak cukup akurat tanpa kalibrasi lingkungan dan antena. OLED opsional saat runtime: gateway tetap bekerja bila display tidak terdeteksi. Jalur I2C default C3 adalah SDA GPIO6 / SCL GPIO7, dengan LED status onboard aktif-rendah di GPIO8; ESP32 klasik memakai SDA GPIO21 / SCL GPIO22. Verifikasi pin terhadap revisi board dan wiring aktual. Gateway berkala menyiarkan beacon sinkronisasi, dan node mengadopsi channel serta interval dari gateway.
+Default `pio run` membangun `gateway-esp32c3`. Gateway menampilkan status koneksi Wi-Fi/SSID, MQTT, jumlah node yang aktif, dan statistik paket pada OLED SSD1306 I2C 128×64 (alamat default `0x3C`). Jika ada lebih dari satu node, layar berganti tiap 5 detik antara status gateway dan halaman tiap node yang berisi lux, suhu, tegangan, RSSI ESP-NOW, hop, nomor urut, serta usia data. Node dianggap aktif bila paket diterima dalam tiga interval sampling. Estimasi jarak tidak ditampilkan karena RSSI saja tidak cukup akurat tanpa kalibrasi lingkungan dan antena. OLED opsional saat runtime: gateway tetap bekerja bila display tidak terdeteksi. Jalur I2C gateway C3 adalah SDA GPIO8 / SCL GPIO9; karena beberapa board memakai GPIO8 sebagai LED onboard, LED status otomatis dinonaktifkan bila berbenturan dengan I2C. ESP32 klasik memakai SDA GPIO21 / SCL GPIO22. Verifikasi pin terhadap revisi board dan wiring aktual. Gateway berkala menyiarkan beacon sinkronisasi, dan node mengadopsi channel serta interval dari gateway.
 
 1. Salin `include/config.local.example.h` menjadi `include/config.local.h`.
 2. Wi-Fi dapat dikonfigurasi melalui serial monitor gateway pada 115200 baud. Ketik `help` untuk seluruh perintah atau `help wifi`, `help mesh`, dan `help mqtt` untuk bantuan per kelompok. Gunakan `wifi set <ssid> <password>` untuk WPA2-PSK atau `wifi enterprise <ssid> <username> <password> [identity]` untuk WPA2-Enterprise PEAP/MSCHAPv2 dengan SSID apa pun. Kemudian jalankan `wifi save` agar kredensial disimpan di NVS dan `wifi apply` untuk koneksi saat ini. `wifi ca <single-line PEM>` opsional untuk CA kampus; escape baris baru sebagai `\\n`. `wifi clear` hapus profil NVS. Password tidak dicetak ke log. Atau, konfigurasi `WIFI_SSID`, `WIFI_PASSWORD`, dan nilai eduroam di `include/config.local.h` sebelum build. Jangan membagikan serial log saat memasukkan kredensial atau mengunggah firmware personal ke publik.
@@ -65,19 +65,15 @@ Default `pio run` membangun `gateway-esp32c3`. Gateway menampilkan status koneks
 
 ## Sambungan sensor (rancangan awal, cocokkan dengan board dan modul aktual)
 
-Pin default ESP32-C3 SuperMini pada build ini: GPIO6 SDA / GPIO7 SCL untuk I2C; GPIO0 NTC; GPIO1 anemometer analog; GPIO3 pemantauan baterai opsional; GPIO8 LED aktif-rendah. Karena varian C3 SuperMini berbeda-beda, verifikasi skematik dan board aktual sebelum menyambungkan sensor/LED. Untuk ESP32 klasik default-nya GPIO21 SDA / GPIO22 SCL; GPIO32 NTC; GPIO33 anemometer; GPIO34 pemantauan baterai. ESP32 klasik hanya memakai pin **ADC1** (GPIO32–39) karena ADC2 tidak dapat dibaca saat Wi-Fi/ESP-NOW aktif; GPIO1/GPIO3 pada board klasik adalah UART0, bukan ADC. BH1750 umumnya memakai alamat 0x23 (ADDR ke GND) atau 0x5C (ADDR ke VCC). ESP32 klasik memakai GPIO2 sebagai status LED secara default. LED berkedip saat paket ESP-NOW diterima dan dikirim.
+Pin sensor-relay ESP32-C3 pada build ini: GPIO0 NTC baterai; GPIO1 NTC panel surya; GPIO3 pemantauan tegangan baterai opsional. Pin I2C C3 untuk OLED gateway: GPIO8 SDA / GPIO9 SCL. Karena varian C3 SuperMini berbeda-beda, verifikasi skematik dan board aktual sebelum menyambungkan sensor/LED. Untuk ESP32 klasik default-nya GPIO21 SDA / GPIO22 SCL; GPIO32 NTC baterai; GPIO33 NTC panel surya; GPIO34 pemantauan tegangan baterai. ESP32 klasik hanya memakai pin **ADC1** (GPIO32–39) karena ADC2 tidak dapat dibaca saat Wi-Fi/ESP-NOW aktif; GPIO1/GPIO3 pada board klasik adalah UART0, bukan ADC. BH1750 umumnya memakai alamat 0x23 (ADDR ke GND) atau 0x5C (ADDR ke VCC). ESP32 klasik memakai GPIO2 sebagai status LED secara default. LED berkedip saat paket ESP-NOW diterima dan dikirim.
 
 ### BH1750
 
 Firmware membaca BH1750 melalui I2C pada mode continuous high-resolution dan menghitung lux sebagai raw / 1.2. Ini implementasi dasar mengikuti skala sensor, bukan kalibrasi sistem. Catat kondisi pemasangan, orientasi, rentang, dan bandingkan dengan alat rujukan bila tersedia.
 
-### Anemometer dinamo kecil
+### Dua NTC 10 kΩ
 
-Input analog GPIO1 hanya merekam tegangan yang sudah melalui rangkaian divider/proteksi. Firmware **belum menghitung kecepatan angin** karena hubungan putaran/tegangan terhadap m/s memerlukan karakterisasi dan kalibrasi anemometer aktual. Diagram menyebut zener 3.3 V; pilih zener dan resistor seri sesuai arus, impedansi sumber, batas ADC, polaritas/transien, serta disipasi. Jangan menghubungkan dinamo langsung ke pin ESP32. Pastikan tegangan pada ADC selalu dalam rentang aman.
-
-### NTC 10 kΩ
-
-Asumsi pembagi: 3V3 → resistor tetap 10 kΩ → titik ADC → NTC 10 kΩ → GND. Firmware memakai beta 3950 K dan nominal 25 °C; keduanya harus diganti bila datasheet NTC berbeda. Gunakan resistor pull-up/pembagi yang sesuai dan pemasangan termal yang aman. NTC ini hanya untuk pemantauan, bukan pengganti sensor/proteksi charger atau BMS.
+Firmware membaca NTC baterai dari GPIO0 pada C3 / GPIO32 pada ESP32 klasik dan NTC panel surya dari GPIO1 / GPIO33. Default mengasumsikan pembagi 3V3 → resistor tetap 10 kΩ → titik ADC → NTC 10 kΩ → GND, dengan beta 3950 K dan nominal 25 °C; cocokkan konstanta dan topologi pembagi dengan datasheet NTC yang benar. Tempelkan NTC panel pada bagian belakang panel dengan isolasi listrik yang sesuai. Kedua pembacaan hanya untuk pemantauan, bukan pengganti sensor/proteksi charger atau BMS.
 
 ### Tegangan baterai (opsional)
 
@@ -94,7 +90,7 @@ HT7333 adalah LDO 3.3 V; headroom, drop-out, arus puncak radio ESP32-C3, arus di
 ## Alur data / topologi
 
 ```text
-BH1750 + NTC + dinamo anemometer (ADC terlindungi)
+BH1750 + NTC baterai + NTC panel surya
                   │
                   ▼
   Node sensor ESP32-C3 + ESP-NOW relay broadcast
@@ -109,7 +105,7 @@ BH1750 + NTC + dinamo anemometer (ADC terlindungi)
 
 Image `sensor-relay` mengukur sekaligus meneruskan paket untuk mendukung node sensor dan relay perantara; image `gateway` menerima paket dan menerbitkan MQTT. Relay dilakukan dengan rebroadcast, jitter, pengurangan TTL, penambahan hop, dan cache ID+sequence untuk menekan duplikasi/broadcast storm. Ini **protokol relay demonstrasi sederhana, bukan mesh routing yang resilien**; uji topologi, kehilangan paket, interferensi, dan jangkauan diperlukan.
 
-Paket radio telemetri berversi membawa ID node sumber, pemancar langsung terakhir (`from`), nomor urut, uptime, hop, TTL, flags validitas, lux (centilux), suhu (centi-°C), dan tegangan (mV). Beacon sinkronisasi membawa channel, sensor interval, beacon interval, active window, dan ID gateway asal (`fromId`); relay mengadopsi lalu meneruskan beacon pertama per sequence dengan TTL terbatas, sehingga node yang hanya mendengar relay tetap tahu jadwal berasal dari gateway. Gateway melakukan validasi ukuran/header dan deduplikasi sederhana, lalu menerbitkan:
+Paket radio telemetri versi 4 membawa ID node sumber, pemancar langsung terakhir (`from`), nomor urut, nomor percobaan kirim, uptime, hop, TTL, flags validitas, lux (centilux), suhu baterai/panel (centi-°C), dan tegangan baterai (mV). Gateway membalas setiap sampel dengan ACK broadcast yang juga diteruskan relay; node hanya menghapus sampel antrean setelah menerima ACK dengan sequence yang cocok. ACK memastikan gateway menerima frame, bukan bahwa MQTT broker telah menyimpan/menerbitkan datanya. Karena perubahan wire format, semua gateway, sensor, dan relay harus di-flash dengan firmware versi yang sama. Beacon sinkronisasi membawa channel, sensor interval, beacon interval, active window, dan ID gateway asal (`fromId`); relay mengadopsi lalu meneruskan beacon pertama per sequence dengan TTL terbatas, sehingga node yang hanya mendengar relay tetap tahu jadwal berasal dari gateway. Gateway melakukan validasi ukuran/header dan deduplikasi sederhana, lalu menerbitkan:
 
 - `<prefix>/<mac-12-hex-pemancar-terakhir>/state` — JSON telemetri; topik memakai `packet.from` (ID sensor jika diterima langsung, atau ID relay terakhir jika diteruskan), sedangkan field payload `node` tetap mengidentifikasi sensor asal.
 - `<prefix>/gateway/status` — retained `online`/`offline`
@@ -117,7 +113,7 @@ Paket radio telemetri berversi membawa ID node sumber, pemancar langsung terakhi
 Prefix default `unesa/ussc/sensor`. Contoh JSON:
 
 ```json
-{"lx":245.5,"tc":31.2,"bv":3.91,"s":3,"h":1,"r":-52,"node":"node-A1B2C3D4E5F6"}
+{"lx":245.5,"tc":31.2,"ptc":38.7,"bv":3.91,"s":3,"h":1,"r":-52,"node":"node-A1B2C3D4E5F6"}
 ```
 
 ID topik dan `node` menggunakan ID berformat `node-` + 12 digit heksadesimal MAC; `node` menunjukkan sensor sumber, topik menunjukkan pemancar terakhir. Payload membawa pembacaan valid dan sequence/hop/RSSI. Dashboard menampilkan hingga 100 sampel terakhir yang diterima selama halaman terbuka.
@@ -150,15 +146,15 @@ Workflow `.github/workflows/pages.yml` membangun firmware sensor/relay dan gatew
 
 ## Batasan dan rencana uji
 
-- Dukungan pembacaan yang diprogram: BH1750 I2C, NTC, tegangan ADC anemometer, dan divider tegangan baterai. Nilai tegangan anemometer belum menjadi kecepatan angin.
+- Dukungan pembacaan yang diprogram: BH1750 I2C, dua NTC (baterai dan panel surya), dan divider tegangan baterai.
 - NTC diasumsikan beta 3950 K; cocokkan dengan datasheet aktual.
-- Tegangan dinamo anemometer wajib dikondisikan/proteksi dan dibatasi sebelum pin ADC; uji tegangan maksimum dan transien secara aman.
+- Kedua NTC memakai asumsi beta 3950 K dan pembagi tetap 10 kΩ; cocokkan dengan datasheet serta konfigurasi rangkaian aktual.
 - Baterai dan charger solar memerlukan tinjauan listrik/termal terpisah; jangan gunakan susunan TP4056 pada panel 6 V tanpa memastikan batas input dan kebutuhan charger solar.
 - Estimasi ketahanan baterai belum dapat dinyatakan sebelum arus sistem, siklus sampling, panel, kapasitas sel, dan kondisi pencahayaan diuji.
-- Deep sleep diaktifkan secara default pada image sensor-relay C3 dan klasik; perangkat hanya mendengarkan/merelay selama active window terjadwal, lalu tidur. Relay tidak dapat meneruskan paket selama tidur; antrean relay harus kosong sebelum masuk tidur, dan UART ESP32 klasik tidak dapat mendeteksi host serial untuk menahan sleep. Saat belum menerima beacon sync, sensor tetap mencoba mengirim pada interval sensor; kegagalan transmit disimpan di RTC RAM (maksimal 8 sampel, hilang saat daya benar-benar terputus) dan dicoba ulang/bulk saat kesempatan kirim berikutnya. Untuk relay yang harus selalu mendengarkan, nonaktifkan `NODE_DEEP_SLEEP` saat build dan uji konsumsi dayanya.
+- Deep sleep diaktifkan secara default pada image sensor-relay C3 dan klasik; perangkat hanya mendengarkan/merelay selama active window terjadwal, lalu tidur. Relay tidak dapat meneruskan paket selama tidur; sebelum deep sleep antrean relay yang tersedia di-flush, tetapi tetap tidak ada jaminan radio saat antrean terlalu lama. UART ESP32 klasik tidak dapat mendeteksi host serial untuk menahan sleep. Sensor mengirim batch sampel tertunda di active window dan menyimpannya di RTC RAM sampai ACK gateway diterima (maksimal 16 sampel; hilang saat daya benar-benar terputus atau jika antrean penuh). Retry mengirim sequence yang sama dengan nomor attempt baru. Untuk relay yang harus selalu mendengarkan, nonaktifkan `NODE_DEEP_SLEEP` saat build dan uji konsumsi dayanya.
 - Gateway queue bersifat RAM/best-effort; pesan dapat hilang jika broker putus atau queue penuh. Mekanisme ini belum memiliki store-and-forward.
 - Relay sederhana tidak menjamin pengiriman, routing optimal, atau pemulihan rute; TTL dan deduplikasi hanya batas dasar.
 - Target kinerja numerik ditetapkan setelah komponen, lingkungan, jumlah node, dan metode uji disepakati.
 - Belum ada klaim uji perangkat keras atau penerapan lapangan.
 
-Rencana uji: pembacaan BH1750 dibanding alat rujukan, karakterisasi ADC anemometer dan kalibrasi tegangan-ke-kecepatan, verifikasi pembagi NTC, uji node langsung dan relay dengan hitung paket hilang/duplikat serta latensi, keberhasilan publish MQTT, pengukuran arus dan energi catu, tinjauan keselamatan, dokumentasi, dan validasi pembimbing/mitra.
+Rencana uji: pembacaan BH1750 dibanding alat rujukan, verifikasi pembagi dan pembacaan dua NTC, uji node langsung dan relay dengan hitung paket hilang/duplikat serta keberhasilan ACK, publish MQTT, pengukuran arus dan energi catu, tinjauan keselamatan, dokumentasi, dan validasi pembimbing/mitra.
