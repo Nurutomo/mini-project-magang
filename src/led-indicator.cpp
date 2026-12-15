@@ -42,7 +42,7 @@ void serviceStatusLed() {
     digitalWrite(STATUS_LED_EFFECTIVE_PIN, STATUS_LED_ACTIVE_HIGH ? LOW : HIGH);
     statusLedOn = false;
     statusLedGap = true;
-    statusLedNextTransitionMs = now + 45;
+    statusLedNextTransitionMs = now + 10;
   }
   if (!statusLedOn && statusLedPendingPulses &&
       (!statusLedGap || static_cast<int32_t>(now - statusLedNextTransitionMs) >= 0)) {
@@ -52,7 +52,7 @@ void serviceStatusLed() {
     digitalWrite(STATUS_LED_EFFECTIVE_PIN, STATUS_LED_ACTIVE_HIGH ? HIGH : LOW);
     statusLedOn = true;
     statusLedGap = false;
-    statusLedNextTransitionMs = now + 70;
+    statusLedNextTransitionMs = now + 20;
   }
 #endif
 }

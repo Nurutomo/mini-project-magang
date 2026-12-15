@@ -988,6 +988,14 @@ uint16_t relaySeenCursor = 0;
 template <typename Frame>
 bool relaySendFrame(const Frame &frame);
 
+uint8_t relayRadioChannel = ESPNOW_CHANNEL;
+bool relayRadioReady = false;
+volatile bool relayChannelSwitchPending = false;
+volatile uint8_t relayChannelSwitchTarget = 0;
+volatile uint32_t relayChannelSwitchAt = 0;
+volatile uint32_t relayChannelSwitchLastBeaconSequence = 0;
+volatile bool relayChannelSwitchHasBeaconSequence = false;
+
 struct RelayBeaconItem { SyncBeacon beacon; };
 RelayBeaconItem relayBeaconQueue[RELAY_DEDUP_SIZE];
 volatile uint8_t relayBeaconHead = 0, relayBeaconTail = 0;
@@ -1062,9 +1070,62 @@ void onRelayBeacon(const uint8_t *data) {
   relayBeaconQueue[relayBeaconHead] = item;
   relayBeaconHead = next;
   portEXIT_CRITICAL(&relayBeaconMux);
+  // Schedule channel switch from beacon — relay ikut channel switch tanpa restart
+  // Mirip gateway/node: hanya tetapkan target, switch dilakukan oleh fungsi rutin
+  portENTER_CRITICAL(&relayMux);
+  if (beacon->channel != relayRadioChannel) {
+    if (!relayChannelSwitchPending) {
+      relayChannelSwitchTarget = beacon->next_channel;
+      const int32_t switchDelay = beacon->channel_switch_delay_ms;
+      if (switchDelay > 0) {
+        relayChannelSwitchLastBeaconSequence = beacon->sequence;
+        relayChannelSwitchHasBeaconSequence = true;
+        relayChannelSwitchPending = true;
+        relayChannelSwitchAt = millis() + static_cast<uint32_t>(switchDelay);
+      } else {
+        // Switch immediately: set target and let the rutin apply it
+        relayChannelSwitchTarget = beacon->channel;
+        relayChannelSwitchPending = true;
+        relayChannelSwitchAt = millis();  // 0 delay → apply immediately on next check
+      }
+    }
+  }
+  portEXIT_CRITICAL(&relayMux);
+}
+
+void applyRelayChannelSwitch() {
+  bool doSwitch = false;
+  uint8_t targetChannel = 0;
+  portENTER_CRITICAL(&relayMux);
+  if (relayChannelSwitchPending && static_cast<int32_t>(millis() - relayChannelSwitchAt) >= 0) {
+    targetChannel = relayChannelSwitchTarget;
+    relayChannelSwitchPending = false;
+    relayChannelSwitchHasBeaconSequence = false;
+    if (targetChannel >= 1 && targetChannel <= 13 && targetChannel != relayRadioChannel) {
+      relayRadioChannel = targetChannel;
+      doSwitch = true;
+    }
+  }
+  portEXIT_CRITICAL(&relayMux);
+
+  if (doSwitch) {
+    if (relayRadioReady) {
+      esp_now_deinit();
+      relayRadioReady = false;
+    }
+    if (initMeshRadio(relayRadioChannel)) {
+      relayRadioReady = true;
+      esp_now_register_send_cb(onMeshSend);
+      esp_now_register_recv_cb(onRelayReceive);
+      Serial.printf("[relay] switched to announced channel %u\n", relayRadioChannel);
+    } else {
+      Serial.println("[relay] channel switch failed; ESP-NOW is unavailable");
+    }
+  }
 }
 
 void relayQueuedAcks() {
+  applyRelayChannelSwitch();
   while (true) {
     RelayAckItem item{};
     bool found = false;
@@ -1087,6 +1148,7 @@ void relayQueuedAcks() {
 }
 
 void relayQueuedBeacons() {
+  applyRelayChannelSwitch();
   while (true) {
     RelayBeaconItem item{};
     bool found = false;
@@ -1482,11 +1544,13 @@ void setup() {
 
 #if defined(DEVICE_ROLE_RELAY) && DEVICE_ROLE_RELAY && !(defined(DEVICE_ROLE_SENSOR) && DEVICE_ROLE_SENSOR)
   randomSeed(esp_random());
-  if (initMeshRadio(ESPNOW_CHANNEL)) {
+  relayRadioChannel = ESPNOW_CHANNEL;
+  if (initMeshRadio(relayRadioChannel)) {
+    relayRadioReady = true;
     esp_now_register_send_cb(onMeshSend);
     esp_now_register_recv_cb(onRelayReceive);
     Serial.printf("[relay] listening channel=%u max_hops=%u repeats=%u\n",
-                  ESPNOW_CHANNEL, ESPNOW_TTL, static_cast<unsigned>(RELAY_FORWARD_REPEATS));
+                  relayRadioChannel, ESPNOW_TTL, static_cast<unsigned>(RELAY_FORWARD_REPEATS));
   } else Serial.println("[relay] ESP-NOW initialization failed");
 #endif
 
