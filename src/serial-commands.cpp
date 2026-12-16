@@ -35,6 +35,9 @@ void printMqttHelp() {
   Serial.println("[help] mqtt commands:");
   Serial.println("  mqtt show                       show broker settings (password hidden)");
   Serial.println("  mqtt set <host> <port> [username password]");
+  Serial.println("  mqtt transport tcp|websocket   choose MQTT transport");
+  Serial.println("  mqtt tls on|off                 TLS for WebSocket (wss/ws)");
+  Serial.println("  mqtt path <path>                WebSocket path, e.g. /mqtt");
   Serial.println("  mqtt topic <prefix>             topic prefix, e.g. unesa/ussc/sensor");
   Serial.println("  mqtt save | mqtt clear          persist | erase saved settings");
 }

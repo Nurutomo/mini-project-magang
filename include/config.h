@@ -250,6 +250,25 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
 #ifndef MQTT_CLIENT_ID
 #define MQTT_CLIENT_ID ""
 #endif
+// 0 = MQTT TCP via PubSubClient; 1 = MQTT over WebSocket (WSS by default).
+#ifndef MQTT_USE_WEBSOCKET
+#define MQTT_USE_WEBSOCKET 0
+#endif
+#ifndef MQTT_WS_TLS
+#define MQTT_WS_TLS 1
+#endif
+#ifndef MQTT_WS_PATH
+#define MQTT_WS_PATH "/mqtt"
+#endif
+#ifndef MQTT_CONFIG_WS_KEY
+#define MQTT_CONFIG_WS_KEY "ws"
+#endif
+#ifndef MQTT_CONFIG_TLS_KEY
+#define MQTT_CONFIG_TLS_KEY "tls"
+#endif
+#ifndef MQTT_CONFIG_PATH_KEY
+#define MQTT_CONFIG_PATH_KEY "path"
+#endif
 #ifndef NTP_SERVER_1
 #define NTP_SERVER_1 "pool.ntp.org"
 #endif

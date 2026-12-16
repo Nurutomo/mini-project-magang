@@ -10,15 +10,37 @@
 #include "mqtt.h"
 
 #if defined(DEVICE_ROLE_GATEWAY) && DEVICE_ROLE_GATEWAY
+#include <WebSocketsClient.h>
+#include <MQTTPubSubClient.h>
+
 namespace {
 WiFiClient wifiClient;
-PubSubClient mqttClient(wifiClient);
+PubSubClient tcpMqttClient(wifiClient);
+WebSocketsClient webSocket;
+MQTTPubSub::PubSubClient<384> wsMqttClient;
 Preferences mqttPreferences;
 String mqttHost = MQTT_HOST;
 uint16_t mqttPort = MQTT_PORT;
 String mqttTopicPrefix = MQTT_TOPIC_PREFIX;
 String mqttUser = MQTT_USER;
 String mqttPassword = MQTT_PASSWORD;
+String mqttPath = MQTT_WS_PATH;
+bool mqttWebSocket = MQTT_USE_WEBSOCKET;
+bool mqttTls = MQTT_WS_TLS;
+
+bool activeMqttConnected() {
+  return mqttWebSocket ? wsMqttClient.isConnected() : tcpMqttClient.connected();
+}
+void activeMqttDisconnect() {
+  tcpMqttClient.disconnect();
+  wsMqttClient.disconnect();
+  webSocket.disconnect();
+}
+bool activeMqttPublish(const String &topic, const uint8_t *payload, size_t len, bool retained) {
+  if (mqttWebSocket)
+    return wsMqttClient.publish(topic, const_cast<uint8_t *>(payload), len, retained, 0);
+  return tcpMqttClient.publish(topic.c_str(), payload, len, retained);
+}
 }
 
 void loadMqttConfig() {
@@ -28,23 +50,31 @@ void loadMqttConfig() {
   mqttTopicPrefix = mqttPreferences.getString(MQTT_CONFIG_TOPIC_KEY, MQTT_TOPIC_PREFIX);
   mqttUser = mqttPreferences.getString(MQTT_CONFIG_USER_KEY, MQTT_USER);
   mqttPassword = mqttPreferences.getString(MQTT_CONFIG_PASSWORD_KEY, MQTT_PASSWORD);
+  mqttWebSocket = mqttPreferences.getBool(MQTT_CONFIG_WS_KEY, MQTT_USE_WEBSOCKET);
+  mqttTls = mqttPreferences.getBool(MQTT_CONFIG_TLS_KEY, MQTT_WS_TLS);
+  mqttPath = mqttPreferences.getString(MQTT_CONFIG_PATH_KEY, MQTT_WS_PATH);
   mqttPreferences.end();
 }
 
 String mqttHostName() { return mqttHost; }
 uint16_t mqttBrokerPort() { return mqttPort; }
-bool mqttConnected() { return mqttClient.connected(); }
+bool mqttConnected() { return activeMqttConnected(); }
 void initMqtt() {
-  mqttClient.setServer(mqttHost.c_str(), mqttPort);
-  mqttClient.setBufferSize(384);
-  // Do not let a dead broker block the mesh loop for the full 15 s default.
-  mqttClient.setSocketTimeout(5);
+  tcpMqttClient.setServer(mqttHost.c_str(), mqttPort);
+  tcpMqttClient.setBufferSize(384);
+  tcpMqttClient.setSocketTimeout(5);
+  wsMqttClient.begin(webSocket);
+  wsMqttClient.setOptions(30, true, 5000);
 }
-void disconnectMqtt() { mqttClient.disconnect(); }
-void serviceMqtt() { mqttClient.loop(); }
+void disconnectMqtt() { activeMqttDisconnect(); }
+void serviceMqtt() {
+  if (mqttWebSocket) {
+    if (wsMqttClient.isConnected()) wsMqttClient.update();
+  } else tcpMqttClient.loop();
+}
 
 void reconnectMqtt() {
-  if (mqttClient.connected() || mqttHost.isEmpty() || WiFi.status() != WL_CONNECTED) return;
+  if (activeMqttConnected() || mqttHost.isEmpty() || WiFi.status() != WL_CONNECTED) return;
   static uint32_t lastAttempt = 0;
   if (millis() - lastAttempt < 5000) return;
   lastAttempt = millis();
@@ -52,13 +82,24 @@ void reconnectMqtt() {
   if (clientId.isEmpty()) clientId = String("ussc-gateway-") + WiFi.macAddress();
   clientId.replace(":", "");
   const String statusTopic = mqttTopicPrefix + "/gateway/status";
-  const bool ok = !mqttUser.isEmpty()
-      ? mqttClient.connect(clientId.c_str(), mqttUser.c_str(), mqttPassword.c_str(), statusTopic.c_str(), 1, true, "offline")
-      : mqttClient.connect(clientId.c_str(), statusTopic.c_str(), 1, true, "offline");
-  if (ok) {
-    mqttClient.publish(statusTopic.c_str(), "online", true);
-    Serial.println("[gateway] MQTT connected");
-  } else Serial.printf("[gateway] MQTT connect failed state=%d\n", mqttClient.state());
+  bool ok = false;
+  if (mqttWebSocket) {
+    webSocket.disconnect();
+    if (mqttTls) webSocket.beginSSL(mqttHost.c_str(), mqttPort, mqttPath.c_str(), nullptr, "mqtt");
+    else webSocket.begin(mqttHost.c_str(), mqttPort, mqttPath.c_str(), "mqtt");
+    webSocket.setReconnectInterval(5000);
+    wsMqttClient.setWill(statusTopic, "offline", true, 1);
+    ok = wsMqttClient.connect(clientId, mqttUser, mqttPassword);
+    if (ok) ok = wsMqttClient.publish(statusTopic, String("online"), true, 1);
+  } else {
+    tcpMqttClient.setServer(mqttHost.c_str(), mqttPort);
+    ok = !mqttUser.isEmpty()
+        ? tcpMqttClient.connect(clientId.c_str(), mqttUser.c_str(), mqttPassword.c_str(), statusTopic.c_str(), 1, true, "offline")
+        : tcpMqttClient.connect(clientId.c_str(), statusTopic.c_str(), 1, true, "offline");
+    if (ok) tcpMqttClient.publish(statusTopic.c_str(), "online", true);
+  }
+  if (ok) Serial.printf("[gateway] MQTT %s connected\n", mqttWebSocket ? "WebSocket" : "TCP");
+  else Serial.printf("[gateway] MQTT connect failed state=%d\n", mqttWebSocket ? wsMqttClient.getLastError() : tcpMqttClient.state());
 }
 
 void publishPacket(const TelemetryPacket &packet, int8_t rssi) {
@@ -74,17 +115,17 @@ void publishPacket(const TelemetryPacket &packet, int8_t rssi) {
   char payload[224];
   const size_t len = serializeJson(doc, payload, sizeof(payload));
   const String topic = mqttTopicPrefix + "/" + String(packet.from).substring(5) + "/state";
-  if (mqttClient.connected()) {
-    const bool ok = mqttClient.publish(topic.c_str(), reinterpret_cast<const uint8_t *>(payload), len, false);
+  if (activeMqttConnected()) {
+    const bool ok = activeMqttPublish(topic, reinterpret_cast<const uint8_t *>(payload), len, false);
     Serial.printf("[gateway] %s topic=%s payload=%s\n", ok ? "published" : "publish failed", topic.c_str(), payload);
   } else Serial.printf("[gateway] MQTT offline, dropped node=%s seq=%lu\n", packet.nodeId, static_cast<unsigned long>(packet.sequence));
 }
 
 void handleMqttCommand(const String &command) {
   if (command == "mqtt show") {
-    Serial.printf("[mqtt] host=%s port=%u topic=%s username=%s password=[hidden]\n",
-                  mqttHost.c_str(), mqttPort, mqttTopicPrefix.c_str(),
-                  mqttUser.isEmpty() ? "(none)" : "(set)");
+    Serial.printf("[mqtt] host=%s port=%u transport=%s tls=%s path=%s topic=%s username=%s password=[hidden]\n",
+                  mqttHost.c_str(), mqttPort, mqttWebSocket ? "websocket" : "tcp", mqttTls ? "on" : "off",
+                  mqttPath.c_str(), mqttTopicPrefix.c_str(), mqttUser.isEmpty() ? "(none)" : "(set)");
     return;
   }
   if (command == "mqtt save") {
@@ -94,6 +135,9 @@ void handleMqttCommand(const String &command) {
     mqttPreferences.putString(MQTT_CONFIG_TOPIC_KEY, mqttTopicPrefix);
     mqttPreferences.putString(MQTT_CONFIG_USER_KEY, mqttUser);
     mqttPreferences.putString(MQTT_CONFIG_PASSWORD_KEY, mqttPassword);
+    mqttPreferences.putBool(MQTT_CONFIG_WS_KEY, mqttWebSocket);
+    mqttPreferences.putBool(MQTT_CONFIG_TLS_KEY, mqttTls);
+    mqttPreferences.putString(MQTT_CONFIG_PATH_KEY, mqttPath);
     mqttPreferences.end();
     Serial.println("[mqtt] broker settings saved in NVS");
     return;
@@ -103,6 +147,29 @@ void handleMqttCommand(const String &command) {
     mqttPreferences.clear();
     mqttPreferences.end();
     Serial.println("[mqtt] saved settings removed; reboot to use build defaults");
+    return;
+  }
+  if (command == "mqtt transport tcp" || command == "mqtt transport websocket") {
+    mqttWebSocket = command.endsWith("websocket");
+    activeMqttDisconnect();
+    Serial.printf("[mqtt] transport=%s; use 'mqtt save' to persist\n", mqttWebSocket ? "websocket" : "tcp");
+    return;
+  }
+  if (command == "mqtt tls on" || command == "mqtt tls off") {
+    mqttTls = command.endsWith("on");
+    activeMqttDisconnect();
+    Serial.printf("[mqtt] websocket TLS %s; use 'mqtt save' to persist\n", mqttTls ? "enabled" : "disabled");
+    return;
+  }
+  if (command.startsWith("mqtt path ")) {
+    const String path = command.substring(10);
+    bool valid = path.startsWith("/") && path.length() <= 128;
+    for (size_t i = 0; i < path.length(); ++i)
+      if (static_cast<unsigned char>(path[i]) <= 0x20 || path[i] == '\\') valid = false;
+    if (!valid) { Serial.println("[mqtt] path must start with / and contain 1..128 printable non-space characters"); return; }
+    mqttPath = path;
+    activeMqttDisconnect();
+    Serial.println("[mqtt] path updated; use 'mqtt save' to persist");
     return;
   }
   if (command.startsWith("mqtt topic ")) {
@@ -163,8 +230,7 @@ void handleMqttCommand(const String &command) {
     mqttPort = static_cast<uint16_t>(port);
     mqttUser = count >= 3 ? values[2] : "";
     mqttPassword = count >= 4 ? values[3] : "";
-    mqttClient.disconnect();
-    mqttClient.setServer(mqttHost.c_str(), mqttPort);
+    activeMqttDisconnect();
     Serial.println("[mqtt] settings updated (password hidden); use 'mqtt save' to persist");
   }
 }

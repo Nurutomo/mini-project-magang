@@ -58,6 +58,11 @@
 #define MQTT_PORT 1883
 #define MQTT_USER ""
 #define MQTT_PASSWORD ""
+// MQTT over WebSocket (broker seperti hint-lab.id: WSS port 443, path /mqtt).
+// Port tetap memakai MQTT_PORT di atas.
+// #define MQTT_USE_WEBSOCKET 1
+// #define MQTT_WS_TLS 1
+// #define MQTT_WS_PATH "/mqtt"
 
 // Must match the 2.4 GHz Wi-Fi AP channel used by the gateway.
 #define ESPNOW_CHANNEL 6
