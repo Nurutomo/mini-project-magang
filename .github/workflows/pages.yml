@@ -113,7 +113,7 @@ jobs:
             cat > "dist/firmware/$env/manifest.json" <<EOF
           {
             "name": "$role ($chip_family)",
-            "version": "0.2.3",
+            "version": "0.2.4",
             "new_install_prompt_erase": true,
             "builds": [{
               "chipFamily": "$chip_family",
@@ -128,7 +128,7 @@ jobs:
           done
           cat > dist/firmware/manifest.json <<EOF
           {
-            "version": "0.2.3",
+            "version": "0.2.4",
             "gatewayEnvironments": ["gateway-esp32c3", "gateway-esp32classic"],
             "builds": [
               { "environment": "gateway-esp32c3", "chipFamily": "ESP32-C3", "manifest": "gateway-esp32c3/manifest.json" },

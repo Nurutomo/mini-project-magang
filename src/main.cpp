@@ -275,7 +275,8 @@ void handleOtaCommand(String command) {
   else secureClient.useBuiltinCACertBundle();
   HTTPClient http;
   http.setTimeout(15000);
-  if (!http.begin(secureClient, String(OTA_MANIFEST_URL))) {
+  const String manifestUrl = baseUrl + "manifest.json";
+  if (!http.begin(secureClient, manifestUrl)) {
     Serial.println("[ota] cannot start manifest request");
     return;
   }
@@ -285,32 +286,10 @@ void handleOtaCommand(String command) {
     http.end();
     return;
   }
-  JsonDocument index;
-  const DeserializationError indexError = deserializeJson(index, http.getStream());
+  JsonDocument manifest;
+  const DeserializationError jsonError = deserializeJson(manifest, http.getStream());
   http.end();
   const String expectedChip = gatewayFirmwareEnv().endsWith("esp32c3") ? "ESP32-C3" : "ESP32";
-  String relativeManifest;
-  for (JsonObject build : index["builds"].as<JsonArray>()) {
-    if (String(build["environment"] | "") == gatewayFirmwareEnv() &&
-        String(build["chipFamily"] | "") == expectedChip) {
-      relativeManifest = build["manifest"] | "";
-      break;
-    }
-  }
-  if (indexError || relativeManifest != gatewayFirmwareEnv() + "/manifest.json") {
-    Serial.println("[ota] no matching gateway image in Pages index");
-    return;
-  }
-  HTTPClient manifestHttp;
-  manifestHttp.setTimeout(15000);
-  if (!manifestHttp.begin(secureClient, baseUrl + "manifest.json") || manifestHttp.GET() != HTTP_CODE_OK) {
-    manifestHttp.end();
-    Serial.println("[ota] matching firmware manifest unavailable");
-    return;
-  }
-  JsonDocument manifest;
-  const DeserializationError jsonError = deserializeJson(manifest, manifestHttp.getStream());
-  manifestHttp.end();
   const String chip = manifest["builds"][0]["chipFamily"] | "";
   const String imagePath = manifest["builds"][0]["parts"][2]["path"] | "";
   const int offset = manifest["builds"][0]["parts"][2]["offset"] | -1;
