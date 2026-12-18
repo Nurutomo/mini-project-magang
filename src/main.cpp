@@ -873,6 +873,8 @@ void pollNodeSerial() {
                       runtimeMeshChannel, static_cast<unsigned long>(runtimeSensorIntervalMs),
                       static_cast<unsigned long>(runtimeBeaconIntervalMs),
                       static_cast<unsigned long>(runtimeActiveWindowMs), missedSyncCount);
+      } else if (nodeSerialCommand == "info") {
+        printDeviceInfo();
       }
       nodeSerialCommand = "";
     } else if (nodeSerialCommand.length() < 96) nodeSerialCommand += c;

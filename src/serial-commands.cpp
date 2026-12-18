@@ -1,5 +1,9 @@
 #include <Arduino.h>
+#include <WiFi.h>
+#include <esp_mac.h>
+#include <esp_system.h>
 #include "config.h"
+#include "telemetry-module.h"
 #include "wifi-manager.h"
 #include "mqtt.h"
 #include "serial-commands.h"
@@ -52,6 +56,7 @@ void printOtaHelp() {
 void printHelp() {
   Serial.println("[help] gateway commands (space-separated tokens):");
   Serial.println("  help [wifi|mesh|mqtt|ota]       show all commands or one group");
+  Serial.println("  info                            show chip, MAC, build, and gateway info");
   printWifiHelp();
   printMeshHelp();
   printMqttHelp();
@@ -118,6 +123,8 @@ void pollSerialCommands() {
       WifiProfile profile = currentWifiProfile();
       if (serialCommand == "help") {
         printHelp();
+      } else if (serialCommand == "info") {
+        printDeviceInfo();
       } else if (serialCommand == "help wifi" || serialCommand == "wifi help" ||
                  serialCommand == "wifi") {
         printWifiHelp();
@@ -214,3 +221,55 @@ void pollSerialCommands() {
   }
 }
 #endif
+
+void printDeviceInfo() {
+  uint8_t mac[6] = {};
+  const bool macAvailable = esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK;
+  const char *resetReason = "other";
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: resetReason = "poweron"; break;
+    case ESP_RST_SW: resetReason = "software"; break;
+    case ESP_RST_PANIC: resetReason = "panic"; break;
+    case ESP_RST_INT_WDT: resetReason = "int_wdt"; break;
+    case ESP_RST_TASK_WDT: resetReason = "task_wdt"; break;
+    case ESP_RST_WDT: resetReason = "wdt"; break;
+    case ESP_RST_DEEPSLEEP: resetReason = "deepsleep"; break;
+    case ESP_RST_BROWNOUT: resetReason = "brownout"; break;
+    case ESP_RST_EXT: resetReason = "external"; break;
+    default: break;
+  }
+#if defined(DEVICE_ROLE_GATEWAY) && DEVICE_ROLE_GATEWAY
+  const char *role = "gateway";
+#elif defined(DEVICE_ROLE_SENSOR) && DEVICE_ROLE_SENSOR && defined(DEVICE_ROLE_RELAY) && DEVICE_ROLE_RELAY
+  const char *role = "sensor+relay";
+#elif defined(DEVICE_ROLE_RELAY) && DEVICE_ROLE_RELAY
+  const char *role = "relay";
+#else
+  const char *role = "sensor";
+#endif
+  Serial.printf("[info] firmware=%s build=%s %s sdk=%s\n", FW_VERSION, __DATE__, __TIME__, ESP.getSdkVersion());
+  Serial.printf("[info] chip=%s rev=%u cores=%u cpu=%luMHz flash=%luKB role=%s\n",
+                ESP.getChipModel(), ESP.getChipRevision(), ESP.getChipCores(),
+                static_cast<unsigned long>(ESP.getCpuFreqMHz()),
+                static_cast<unsigned long>(ESP.getFlashChipSize() / 1024), role);
+  if (macAvailable)
+    Serial.printf("[info] mac=%02X:%02X:%02X:%02X:%02X:%02X device_id=%s\n",
+                  mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], deviceId().c_str());
+  else
+    Serial.println("[info] mac=unavailable");
+  Serial.printf("[info] heap_free=%lu heap_min=%lu uptime=%lus reset=%s\n",
+                static_cast<unsigned long>(ESP.getFreeHeap()),
+                static_cast<unsigned long>(ESP.getMinFreeHeap()),
+                static_cast<unsigned long>(millis() / 1000UL), resetReason);
+#if defined(DEVICE_ROLE_GATEWAY) && DEVICE_ROLE_GATEWAY
+  const bool wifiUp = WiFi.status() == WL_CONNECTED;
+  Serial.printf("[info] wifi=%s", wifiUp ? "connected" : "disconnected");
+  if (wifiUp)
+    Serial.printf(" ssid=%s ip=%s rssi=%d channel=%ld", WiFi.SSID().c_str(),
+                  WiFi.localIP().toString().c_str(), static_cast<int>(WiFi.RSSI()),
+                  static_cast<long>(WiFi.channel()));
+  Serial.println();
+  Serial.printf("[info] mqtt=%s host=%s port=%u\n", mqttConnected() ? "connected" : "disconnected",
+                mqttHostName().c_str(), mqttBrokerPort());
+#endif
+}
