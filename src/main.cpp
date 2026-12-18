@@ -265,17 +265,14 @@ void handleOtaCommand(String command) {
     Serial.println("[ota] Wi-Fi is required");
     return;
   }
-  if (!strlen(OTA_ROOT_CA)) {
-    Serial.println("[ota] configure OTA_ROOT_CA with the trusted Pages root CA before enabling OTA");
-    return;
-  }
   const String baseUrl = gatewayFirmwareBaseUrl();
   if (baseUrl.isEmpty()) {
     Serial.println("[ota] OTA_MANIFEST_URL is not configured");
     return;
   }
   NetworkClientSecure secureClient;
-  secureClient.setCACert(OTA_ROOT_CA);
+  if (strlen(OTA_ROOT_CA)) secureClient.setCACert(OTA_ROOT_CA);
+  else secureClient.useBuiltinCACertBundle();
   HTTPClient http;
   http.setTimeout(15000);
   if (!http.begin(secureClient, String(OTA_MANIFEST_URL))) {

@@ -50,7 +50,7 @@ void printOtaHelp() {
   Serial.println("[help] ota commands:");
   Serial.println("  ota check                       check for matching gateway firmware");
   Serial.println("  ota apply                       download and install matching firmware");
-  Serial.println("  OTA needs Wi-Fi, OTA_MANIFEST_URL and trusted OTA_ROOT_CA; keep power stable.");
+  Serial.println("  OTA needs Wi-Fi; manifest URL defaults to GitHub Pages; keep power stable.");
 }
 
 void printHelp() {
