@@ -246,12 +246,35 @@ String gatewayFirmwareEnv() {
 #endif
 }
 
+const char *wifiAuthDisplayName(wifi_auth_mode_t auth) {
+  switch (auth) {
+    case WIFI_AUTH_OPEN: return "Open";
+    case WIFI_AUTH_WEP: return "WEP";
+    case WIFI_AUTH_WPA_PSK: return "WPA-PSK";
+    case WIFI_AUTH_WPA2_PSK: return "WPA2-PSK";
+    case WIFI_AUTH_WPA_WPA2_PSK: return "WPA/WPA2-PSK";
+    case WIFI_AUTH_ENTERPRISE: return "WPA2-Enterprise";
+    case WIFI_AUTH_WPA3_PSK: return "WPA3-PSK";
+    case WIFI_AUTH_WPA2_WPA3_PSK: return "WPA2/WPA3-PSK";
+    case WIFI_AUTH_WAPI_PSK: return "WAPI-PSK";
+    case WIFI_AUTH_OWE: return "OWE";
+    case WIFI_AUTH_WPA3_ENT_192: return "WPA3-Enterprise 192";
+    case WIFI_AUTH_WPA3_EXT_PSK: return "WPA3-PSK";
+    case WIFI_AUTH_WPA3_EXT_PSK_MIXED_MODE: return "WPA3-PSK";
+    case WIFI_AUTH_DPP: return "DPP";
+    case WIFI_AUTH_WPA3_ENTERPRISE: return "WPA3-Enterprise";
+    case WIFI_AUTH_WPA2_WPA3_ENTERPRISE: return "WPA2/WPA3-Enterprise";
+    case WIFI_AUTH_WPA_ENTERPRISE: return "WPA-Enterprise";
+    default: return "Unknown";
+  }
+}
+
 String gatewayFirmwareBaseUrl() {
   String manifestUrl = OTA_MANIFEST_URL;
   if (manifestUrl.isEmpty()) return "";
   const int slash = manifestUrl.lastIndexOf('/');
   if (slash < 0) return "";
-  return manifestUrl.substring(0, slash + 1) + gatewayFirmwareEnv() + "/";
+  return manifestUrl.substring(0, slash + 1);
 }
 
 void handleOtaCommand(String command) {
@@ -1650,18 +1673,20 @@ void loop() {
     } else {
       Serial.printf("[wifi] scan found %d network(s)\n", count);
       for (int16_t i = 0; i < count; ++i) {
+        const wifi_auth_mode_t authMode = WiFi.encryptionType(i);
+        const char *authName = wifiAuthDisplayName(authMode);
         JsonDocument scanResult;
         scanResult["ssid"] = WiFi.SSID(i);
         scanResult["rssi"] = WiFi.RSSI(i);
         scanResult["channel"] = WiFi.channel(i);
-        scanResult["secure"] = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
+        scanResult["auth"] = authName;
+        scanResult["secure"] = authMode != WIFI_AUTH_OPEN;
         Serial.print("WIFI_SCAN_JSON:");
         serializeJson(scanResult, Serial);
         Serial.println();
         Serial.printf("[wifi] network ssid=\"%s\" rssi=%ld dBm auth=%s channel=%ld\n",
                       WiFi.SSID(i).c_str(), static_cast<long>(WiFi.RSSI(i)),
-                      WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "open" : "secured",
-                      static_cast<long>(WiFi.channel(i)));
+                      authName, static_cast<long>(WiFi.channel(i)));
       }
       Serial.println("WIFI_SCAN_DONE");
     }

@@ -178,7 +178,11 @@
 #define TIME_SYNC_TIMEOUT_MS 30000UL
 #endif
 #ifndef OTA_MANIFEST_URL
-#define OTA_MANIFEST_URL "https://nurutomo.github.io/mini-project-magang/firmware/manifest.json"
+#if CONFIG_IDF_TARGET_ESP32C3
+#define OTA_MANIFEST_URL "https://nurutomo.github.io/mini-project-magang/firmware/gateway-esp32c3/manifest.json"
+#else
+#define OTA_MANIFEST_URL "https://nurutomo.github.io/mini-project-magang/firmware/gateway-esp32classic/manifest.json"
+#endif
 #endif
 // Empty = validate against the ESP-IDF built-in root CA bundle (no PEM to maintain).
 // Set a PEM here only to pin a specific CA.

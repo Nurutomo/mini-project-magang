@@ -7,6 +7,7 @@
 #include <string.h>
 #include "config.h"
 #include "telemetry.h"
+#include "telemetry-module.h"
 #include "mqtt.h"
 
 #if defined(DEVICE_ROLE_GATEWAY) && DEVICE_ROLE_GATEWAY
@@ -121,7 +122,29 @@ void publishPacket(const TelemetryPacket &packet, int8_t rssi) {
   } else Serial.printf("[gateway] MQTT offline, dropped node=%s seq=%lu\n", packet.nodeId, static_cast<unsigned long>(packet.sequence));
 }
 
+void publishTestPacket() {
+  TelemetryPacket packet = makeEmptyTelemetry();
+  const String id = deviceId();
+  strlcpy(packet.nodeId, id.c_str(), sizeof(packet.nodeId));
+  strlcpy(packet.from, id.c_str(), sizeof(packet.from));
+  static uint32_t testSequence = 0;
+  packet.sequence = ++testSequence;
+  packet.uptimeMs = millis();
+  packet.hop = 0;
+  packet.ttl = ESPNOW_TTL;
+  packet.flags = FLAG_LUX_VALID | FLAG_NTC_VALID | FLAG_BATTERY_VALID | FLAG_PANEL_NTC_VALID;
+  packet.luxCenti = random(0, 120000);
+  packet.batteryTempCentiC = static_cast<int16_t>(random(2000, 4500));
+  packet.batteryMilliVolts = static_cast<uint16_t>(random(3500, 4200));
+  packet.panelTempCentiC = static_cast<int16_t>(random(2500, 6000));
+  publishPacket(packet, static_cast<int8_t>(random(-80, -40)));
+}
+
 void handleMqttCommand(const String &command) {
+  if (command == "mqtt test") {
+    publishTestPacket();
+    return;
+  }
   if (command == "mqtt show") {
     Serial.printf("[mqtt] host=%s port=%u transport=%s tls=%s path=%s topic=%s username=%s password=[hidden]\n",
                   mqttHost.c_str(), mqttPort, mqttWebSocket ? "websocket" : "tcp", mqttTls ? "on" : "off",

@@ -20,7 +20,7 @@
 #define EDUROAM_CA_CERT ""
 // OTA is gateway-only. Defaults to the Pages firmware index and the ESP-IDF
 // built-in root CA bundle; set OTA_ROOT_CA only to pin a specific CA PEM.
-// #define OTA_MANIFEST_URL "https://nurutomo.github.io/mini-project-magang/firmware/manifest.json"
+// #define OTA_MANIFEST_URL "https://nurutomo.github.io/mini-project-magang/firmware/gateway-esp32c3/manifest.json"
 // #define OTA_ROOT_CA ""
 
 #define MQTT_HOST "test.mosquitto.org"

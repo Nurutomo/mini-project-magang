@@ -43,6 +43,7 @@ void printMqttHelp() {
   Serial.println("  mqtt tls on|off                 TLS for WebSocket (wss/ws)");
   Serial.println("  mqtt path <path>                WebSocket path, e.g. /mqtt");
   Serial.println("  mqtt topic <prefix>             topic prefix, e.g. unesa/ussc/sensor");
+  Serial.println("  mqtt test                       publish one random sample tagged as this gateway");
   Serial.println("  mqtt save | mqtt clear          persist | erase saved settings");
 }
 
