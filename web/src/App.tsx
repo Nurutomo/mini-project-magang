@@ -29,6 +29,7 @@ export default function App() {
   const [theme, setTheme] = useState<ThemeName>(() => initialPrefs.theme ?? preferredTheme());
   const [broker, setBroker] = useState(initialPrefs.prefs.broker);
   const [prefix, setPrefix] = useState(initialPrefs.prefs.prefix);
+  const [mobilePane, setMobilePane] = useState<'dashboard' | 'controls'>('dashboard');
 
   const { data, sim, simTick, ingestReading, markSimEvent } = useTelemetry();
 
@@ -69,10 +70,8 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    if (initialPrefs.saved) {
-      mqtt.connect(initialPrefs.prefs.broker, initialPrefs.prefs.prefix);
-    }
-    // auto-connect once with preferences loaded at startup
+    mqtt.connect(initialPrefs.prefs.broker, initialPrefs.prefs.prefix);
+    // Connect once on startup using the saved settings or the safe public demo defaults.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -87,8 +86,10 @@ export default function App() {
   };
 
   const saveBroker = () => {
-    savePreferences({ broker: broker.trim(), prefix: cleanTopicPrefix(prefix) });
-    mqtt.subscribePrefix(prefix);
+    const nextPrefix = cleanTopicPrefix(prefix);
+    setPrefix(nextPrefix);
+    savePreferences({ broker: broker.trim(), prefix: nextPrefix });
+    mqtt.subscribePrefix(nextPrefix);
   };
 
   const updateGatewayTopic = (nextPrefix: string) => {
@@ -126,19 +127,19 @@ export default function App() {
           </a>
 
           <nav className="site-nav" aria-label="Navigasi utama">
-            <a href="#ringkasan">
+            <a href="#ringkasan" onClick={() => setMobilePane('dashboard')}>
               <LayoutDashboard size={15} aria-hidden="true" />
               Ringkasan
             </a>
-            <a href="#jaringan">
+            <a href="#jaringan" onClick={() => setMobilePane('dashboard')}>
               <Network size={15} aria-hidden="true" />
               Jaringan
             </a>
-            <a href="#riwayat">
+            <a href="#riwayat" onClick={() => setMobilePane('dashboard')}>
               <History size={15} aria-hidden="true" />
               Riwayat
             </a>
-            <a href="#kontrol">
+            <a href="#kontrol" onClick={() => setMobilePane('controls')}>
               <SlidersHorizontal size={15} aria-hidden="true" />
               Kontrol
             </a>
@@ -163,6 +164,31 @@ export default function App() {
       </header>
 
       <main id="main" className="container page">
+        <nav className="mobile-panes" aria-label="Tampilan aplikasi">
+          <button
+            type="button"
+            className={mobilePane === 'dashboard' ? 'is-active' : ''}
+            aria-pressed={mobilePane === 'dashboard'}
+            onClick={() => setMobilePane('dashboard')}
+          >
+            <LayoutDashboard size={16} aria-hidden="true" />
+            Dasbor
+          </button>
+          <button
+            type="button"
+            className={mobilePane === 'controls' ? 'is-active' : ''}
+            aria-pressed={mobilePane === 'controls'}
+            onClick={() => setMobilePane('controls')}
+          >
+            <SlidersHorizontal size={16} aria-hidden="true" />
+            Serial &amp; kontrol
+          </button>
+        </nav>
+        <div className="workspace">
+          <section
+            className={`dashboard-pane ${mobilePane === 'controls' ? 'is-mobile-hidden' : ''}`}
+            aria-label="Dasbor sensor"
+          >
         <section className="hero" id="ringkasan" aria-labelledby="hero-heading">
           <div className="hero-copy">
             <p className="eyebrow">UNESA · Smart &amp; Sustainability Campus</p>
@@ -232,7 +258,12 @@ export default function App() {
 
         <DataFlow sim={sim} tick={simTick} />
 
-        <div id="kontrol" className="control-section">
+          </section>
+          <aside
+            id="kontrol"
+            className={`control-section ${mobilePane === 'dashboard' ? 'is-mobile-hidden' : ''}`}
+            aria-label="Serial dan konfigurasi perangkat"
+          >
           <div className="control-intro">
             <p className="eyebrow">Perangkat &amp; jaringan</p>
             <h2>Kontrol lapangan</h2>
@@ -248,6 +279,7 @@ export default function App() {
               theme={theme}
             />
           </Suspense>
+          </aside>
         </div>
       </main>
 

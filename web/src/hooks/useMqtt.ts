@@ -71,10 +71,15 @@ export function useMqtt(onMessage: (topic: string, payload: string) => void) {
 
       activeClient.on('connect', () => {
         if (clientRef.current !== activeClient) return;
-        const topicFilter = `${prefixRef.current}/+/state`;
+        const subscribedPrefix = prefixRef.current;
+        const topicFilter = `${subscribedPrefix}/+/state`;
         activeClient.subscribe(topicFilter, { qos: 0 }, (err) => {
           if (clientRef.current !== activeClient) return;
-          if (!err) subscribedPrefixRef.current = prefixRef.current;
+          if (!err && prefixRef.current !== subscribedPrefix) {
+            activeClient.unsubscribe(topicFilter);
+            return;
+          }
+          if (!err) subscribedPrefixRef.current = subscribedPrefix;
           setStatus({
             ok: !err,
             message: err ? 'Gagal berlangganan topik' : 'Broker terhubung',
