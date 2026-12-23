@@ -31,14 +31,18 @@ uint16_t readAdcMillivolts(uint8_t pin) {
 }
 
 bool readBh1750(float &lux) {
-  Wire.beginTransmission(BH1750_I2C_ADDRESS);
-  Wire.write(0x10); // continuous high-resolution mode, approx. 1 lx resolution
-  if (Wire.endTransmission() != 0) return false;
-  delay(180);
-  if (Wire.requestFrom(static_cast<int>(BH1750_I2C_ADDRESS), 2) != 2) return false;
-  const uint16_t raw = (static_cast<uint16_t>(Wire.read()) << 8) | Wire.read();
-  lux = raw / 1.2f;
-  return isfinite(lux) && lux >= 0.0f && lux <= 200000.0f;
+  constexpr uint8_t addresses[] = {BH1750_I2C_ADDRESS, BH1750_I2C_ADDRESS == 0x23 ? 0x5C : 0x23};
+  for (const uint8_t address : addresses) {
+    Wire.beginTransmission(address);
+    Wire.write(0x10); // continuous high-resolution mode, approx. 1 lx resolution
+    if (Wire.endTransmission() != 0) continue;
+    delay(180);
+    if (Wire.requestFrom(static_cast<int>(address), 2) != 2) continue;
+    const uint16_t raw = (static_cast<uint16_t>(Wire.read()) << 8) | Wire.read();
+    lux = raw / 1.2f;
+    if (isfinite(lux) && lux >= 0.0f && lux <= 200000.0f) return true;
+  }
+  return false;
 }
 
 float readNtcCelsius(uint8_t pin, bool &valid) {

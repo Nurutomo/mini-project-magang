@@ -36,10 +36,10 @@ export function HistoryTable({ history }: { history: HistoryRow[] }) {
                 <td>{new Date(row.time).toLocaleTimeString('id-ID')}</td>
                 <td className="mono">{row.id}</td>
                 <td>{formatRowValue(row.lux, 1)}</td>
-                <td>{formatRowValue(row.temp, 1)}</td>
-                <td>{formatRowValue(row.panel, 1)}</td>
-                <td>{formatRowValue(row.battery, 2)}</td>
-                <td>{formatRowValue(row.panelVoltage, 2)}</td>
+                <td>{formatRowValue(row.temp, 2)}</td>
+                <td>{formatRowValue(row.panel, 2)}</td>
+                <td>{formatRowValue(row.battery, 3)}</td>
+                <td>{formatRowValue(row.panelVoltage, 3)}</td>
               </tr>
             ))}
           </tbody>

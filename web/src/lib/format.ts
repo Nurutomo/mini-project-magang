@@ -10,7 +10,7 @@ export function formatNumber(value: number | null | undefined, decimals: number)
 export function formatRowValue(value: number | null, decimals = 2): string {
   return value === null || !Number.isFinite(value)
     ? '—'
-    : value.toLocaleString('id-ID', { maximumFractionDigits: decimals });
+    : value.toLocaleString('id-ID', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 }
 
 export function formatClock(time: number | undefined): string {

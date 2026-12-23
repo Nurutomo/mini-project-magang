@@ -80,6 +80,9 @@ input::placeholder { color: var(--muted); }
 .metric-lead .metric-value { font-size: clamp(2.1rem, 3.9vw, 3.35rem); }
 .metric-unit { font: 500 .85rem var(--font-mono); color: var(--muted); letter-spacing: 0; }
 .metric-foot { margin-top: auto; color: var(--muted); font: .71rem/1.4 var(--font-mono); overflow-wrap: anywhere; }
+.sparkline { position: relative; height: 62px; min-width: 0; margin-block: 6px 10px; }
+.sparkline canvas { display: block; }
+.sparkline-empty-label { position: absolute; inset: 0; display: grid; place-items: center; color: var(--faint); font: .68rem var(--font-mono); pointer-events: none; }
 .network-stage { overflow: hidden; background: var(--surface-solid); background-image: radial-gradient(var(--line-strong) .8px, transparent .8px); background-size: 16px 16px; border: 1px solid var(--line); border-radius: var(--radius-md); }
 .network-plot { width: 100%; height: auto; max-height: 380px; }
 .network-plot text { font-family: var(--font-mono); fill: var(--ink); font-size: 13px; paint-order: stroke; stroke: var(--surface-solid); stroke-width: 3px; stroke-linejoin: round; }

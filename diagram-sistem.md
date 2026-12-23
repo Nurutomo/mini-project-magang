@@ -12,9 +12,9 @@ graph TD
         REG -->|3.3 V stabil| MCU[ESP32-C3 SuperMini]
         LUX[BH1750] -->|I2C SDA GPIO10 / SCL GPIO9| MCU
         TEMP[NTC 10 kΩ suhu baterai] -->|Pembagi tegangan / ADC GPIO2| MCU
-        PANELMON[Pembagi tegangan panel surya 10 kΩ/10 kΩ] -->|ADC GPIO0| MCU
         BAT --> BMON[Pembagi tegangan baterai 10 kΩ/10 kΩ]
-        BMON -->|ADC GPIO1| MCU
+        BMON -->|ADC GPIO0| MCU
+        PANELMON[Pembagi tegangan panel surya 10 kΩ/10 kΩ] -->|ADC GPIO1| MCU
         PNTC[NTC 10 kΩ suhu panel surya] -->|Pembagi tegangan / ADC GPIO3| MCU
     end
 

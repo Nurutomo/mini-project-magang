@@ -15,7 +15,7 @@
 #error "Build one of the gateway-* or sensor-relay-* environments for esp32c3 or esp32classic."
 #endif
 
-#define FW_VERSION "0.2.5"
+#define FW_VERSION "0.2.6"
 
 #ifndef NODE_ID
 #define NODE_ID ""
@@ -73,21 +73,21 @@
 #define OLED_I2C_ADDRESS 0x3C
 #endif
 
-// ESP32-C3 measurements requested for this board: solar voltage GPIO0, battery
-// voltage GPIO1, and the two thermistors GPIO2/GPIO3. GPIO2 is a C3 strapping
-// pin; verify the thermistor divider does not hold it at an invalid boot level.
+// ESP32-C3 measurements: battery voltage GPIO0, solar voltage GPIO1, and the
+// two thermistors GPIO2/GPIO3. GPIO2 is a C3 strapping pin; verify the divider
+// does not hold it at an invalid boot level.
 #ifndef SOLAR_VOLTAGE_ADC_PIN
 #if defined(CONFIG_IDF_TARGET_ESP32C3)
-#define SOLAR_VOLTAGE_ADC_PIN 0
+#define SOLAR_VOLTAGE_ADC_PIN 1
 #else
-#define SOLAR_VOLTAGE_ADC_PIN 34
+#define SOLAR_VOLTAGE_ADC_PIN 35
 #endif
 #endif
 #ifndef BATTERY_ADC_PIN
 #if defined(CONFIG_IDF_TARGET_ESP32C3)
-#define BATTERY_ADC_PIN 1
+#define BATTERY_ADC_PIN 0
 #else
-#define BATTERY_ADC_PIN 35
+#define BATTERY_ADC_PIN 34
 #endif
 #endif
 #ifndef NTC_ADC_PIN
