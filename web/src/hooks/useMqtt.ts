@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import mqtt, { type MqttClient } from 'mqtt';
-import { cleanTopicPrefix, validateBrokerUrl } from '../lib/validation';
+import { validateBrokerUrl } from '../lib/validation';
 import { savePreferences } from '../lib/preferences';
+import { subscriptionChange } from '../lib/mqttTopics';
 
 export interface ConnectionStatus {
   ok: boolean;
@@ -15,6 +16,7 @@ export function useMqtt(onMessage: (topic: string, payload: string) => void) {
   });
   const clientRef = useRef<MqttClient | null>(null);
   const prefixRef = useRef('');
+  const subscribedPrefixRef = useRef('');
   const onMessageRef = useRef(onMessage);
   onMessageRef.current = onMessage;
 
@@ -22,6 +24,7 @@ export function useMqtt(onMessage: (topic: string, payload: string) => void) {
     return () => {
       const client = clientRef.current;
       clientRef.current = null;
+      subscribedPrefixRef.current = '';
       if (client) {
         try {
           client.end(true);
@@ -40,7 +43,8 @@ export function useMqtt(onMessage: (topic: string, payload: string) => void) {
       return false;
     }
 
-    const prefix = cleanTopicPrefix(prefixValue);
+    const change = subscriptionChange('', prefixValue)!;
+    const prefix = change.prefix;
     prefixRef.current = prefix;
     savePreferences({ broker: url, prefix });
 
@@ -51,6 +55,7 @@ export function useMqtt(onMessage: (topic: string, payload: string) => void) {
         /* ignore */
       }
       clientRef.current = null;
+      subscribedPrefixRef.current = '';
     }
 
     setStatus({ ok: false, message: 'Menghubungkan…' });
@@ -66,8 +71,10 @@ export function useMqtt(onMessage: (topic: string, payload: string) => void) {
 
       activeClient.on('connect', () => {
         if (clientRef.current !== activeClient) return;
-        activeClient.subscribe(`${prefixRef.current}/+/state`, { qos: 0 }, (err) => {
+        const topicFilter = `${prefixRef.current}/+/state`;
+        activeClient.subscribe(topicFilter, { qos: 0 }, (err) => {
           if (clientRef.current !== activeClient) return;
+          if (!err) subscribedPrefixRef.current = prefixRef.current;
           setStatus({
             ok: !err,
             message: err ? 'Gagal berlangganan topik' : 'Broker terhubung',
@@ -105,11 +112,16 @@ export function useMqtt(onMessage: (topic: string, payload: string) => void) {
   }, []);
 
   const subscribePrefix = useCallback((prefixValue: string) => {
-    const prefix = cleanTopicPrefix(prefixValue);
-    prefixRef.current = prefix;
+    const change = subscriptionChange(prefixRef.current, prefixValue);
+    if (!change) return;
+    prefixRef.current = change.prefix;
     const client = clientRef.current;
     if (client && client.connected) {
-      client.subscribe(`${prefix}/+/state`, { qos: 0 });
+      client.subscribe(change.subscribe, { qos: 0 }, (error) => {
+        if (error || clientRef.current !== client || prefixRef.current !== change.prefix) return;
+        if (change.unsubscribe) client.unsubscribe(change.unsubscribe);
+        subscribedPrefixRef.current = change.prefix;
+      });
     }
   }, []);
 

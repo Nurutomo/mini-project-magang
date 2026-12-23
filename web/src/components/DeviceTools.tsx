@@ -216,7 +216,14 @@ export function DeviceTools({ onLine, onTopicChange, theme }: DeviceToolsProps) 
       () => Number(baudRef.current) || 115200,
     );
     serialRef.current = session;
-    if (session.supported()) void session.autoConnect();
+    if (!session.supported()) {
+      setSerialStatus({
+        message: 'Web Serial tidak didukung di browser ini. Gunakan Chrome/Edge desktop melalui HTTPS.',
+        error: true,
+      });
+    } else {
+      void session.autoConnect();
+    }
     return () => {
       session.dispose();
       if (serialRef.current === session) serialRef.current = null;
