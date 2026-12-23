@@ -83,7 +83,7 @@ export function useTelemetry() {
       sourceId: string,
       transmitterId: string,
       raw: Record<string, unknown>,
-      fields: { lux?: number; temp?: number; battery?: number; panel?: number },
+      fields: { lux?: number; temp?: number; battery?: number; panel?: number; panelVoltage?: number },
       time = Date.now(),
     ): boolean => {
       const sequence = (raw.s ?? raw.sequence) as number | string | undefined;
@@ -112,6 +112,7 @@ export function useTelemetry() {
           temp: Number.isFinite(fields.temp) ? (fields.temp as number) : null,
           battery: Number.isFinite(fields.battery) ? (fields.battery as number) : null,
           panel: Number.isFinite(fields.panel) ? (fields.panel as number) : null,
+          panelVoltage: Number.isFinite(fields.panelVoltage) ? (fields.panelVoltage as number) : null,
         };
         const history = [...previous.history, historyRow];
         if (history.length > MAX_HISTORY) history.shift();
@@ -123,6 +124,9 @@ export function useTelemetry() {
           latest.battery = { value: fields.battery as number, node: sourceId };
         }
         if (Number.isFinite(fields.panel)) latest.panel = { value: fields.panel as number, node: sourceId };
+        if (Number.isFinite(fields.panelVoltage)) {
+          latest.panelVoltage = { value: fields.panelVoltage as number, node: sourceId };
+        }
         latest.time = time;
 
         const rssiNext = { ...previous.rssi };

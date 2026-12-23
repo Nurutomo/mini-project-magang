@@ -26,7 +26,8 @@ export function HistoryTable({ history }: { history: HistoryRow[] }) {
               <th scope="col">Cahaya (lx)</th>
               <th scope="col">Suhu baterai (°C)</th>
               <th scope="col">Panel surya (°C)</th>
-              <th scope="col">Tegangan (V)</th>
+              <th scope="col">Tegangan baterai (V)</th>
+              <th scope="col">Tegangan panel (V)</th>
             </tr>
           </thead>
           <tbody>
@@ -38,6 +39,7 @@ export function HistoryTable({ history }: { history: HistoryRow[] }) {
                 <td>{formatRowValue(row.temp, 1)}</td>
                 <td>{formatRowValue(row.panel, 1)}</td>
                 <td>{formatRowValue(row.battery, 2)}</td>
+                <td>{formatRowValue(row.panelVoltage, 2)}</td>
               </tr>
             ))}
           </tbody>

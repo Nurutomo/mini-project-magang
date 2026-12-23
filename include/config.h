@@ -15,7 +15,7 @@
 #error "Build one of the gateway-* or sensor-relay-* environments for esp32c3 or esp32classic."
 #endif
 
-#define FW_VERSION "0.2.4"
+#define FW_VERSION "0.2.5"
 
 #ifndef NODE_ID
 #define NODE_ID ""
@@ -43,12 +43,12 @@
 #define NODE_DEEP_SLEEP 1
 #endif
 
-// Standard ESP32-C3 I2C pins are GPIO8 (SDA) and GPIO9 (SCL). Some boards put
-// the onboard LED on GPIO8, so the status LED is disabled when it shares an
-// I2C pin; verify the actual board revision and sensor wiring before use.
+// ESP32-C3 I2C uses the requested SDA GPIO10 / SCL GPIO9 pairing. Classic
+// ESP32 uses SDA GPIO21 / SCL GPIO22. Verify the actual board revision and
+// wiring before use; GPIO8 remains available for the status LED.
 #ifndef I2C_SDA_PIN
 #if defined(CONFIG_IDF_TARGET_ESP32C3)
-#define I2C_SDA_PIN 8
+#define I2C_SDA_PIN 10
 #else
 #define I2C_SDA_PIN 21
 #endif
@@ -73,14 +73,36 @@
 #define OLED_I2C_ADDRESS 0x3C
 #endif
 
-#ifndef NTC_ADC_PIN
-#define NTC_ADC_PIN 0
+// ESP32-C3 measurements requested for this board: solar voltage GPIO0, battery
+// voltage GPIO1, and the two thermistors GPIO2/GPIO3. GPIO2 is a C3 strapping
+// pin; verify the thermistor divider does not hold it at an invalid boot level.
+#ifndef SOLAR_VOLTAGE_ADC_PIN
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+#define SOLAR_VOLTAGE_ADC_PIN 0
+#else
+#define SOLAR_VOLTAGE_ADC_PIN 34
 #endif
-#ifndef PANEL_NTC_ADC_PIN
-#define PANEL_NTC_ADC_PIN 1
 #endif
 #ifndef BATTERY_ADC_PIN
-#define BATTERY_ADC_PIN 3
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+#define BATTERY_ADC_PIN 1
+#else
+#define BATTERY_ADC_PIN 35
+#endif
+#endif
+#ifndef NTC_ADC_PIN
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+#define NTC_ADC_PIN 2
+#else
+#define NTC_ADC_PIN 32
+#endif
+#endif
+#ifndef PANEL_NTC_ADC_PIN
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+#define PANEL_NTC_ADC_PIN 3
+#else
+#define PANEL_NTC_ADC_PIN 33
+#endif
 #endif
 #ifndef ADC_SAMPLES
 #define ADC_SAMPLES 8
@@ -103,8 +125,8 @@
 #define NTC_BETA 3950.0f
 #endif
 
-// The second NTC on PANEL_NTC_ADC_PIN measures solar-panel temperature and
-// shares the NTC_* calibration constants.
+// NTC_ADC_PIN measures battery temperature; PANEL_NTC_ADC_PIN measures
+// solar-panel temperature using the same NTC_* calibration constants.
 #ifndef FEATURE_BATTERY_SENSE
 #define FEATURE_BATTERY_SENSE 1
 #endif
@@ -118,11 +140,25 @@
 #ifndef BATTERY_DIVIDER_RATIO
 #define BATTERY_DIVIDER_RATIO 2.0f
 #endif
+#ifndef BATTERY_MAX_VOLTAGE
+#define BATTERY_MAX_VOLTAGE 6.0f
+#endif
+#ifndef SOLAR_DIVIDER_RATIO
+#define SOLAR_DIVIDER_RATIO 2.0f
+#endif
+// Readings at/above this ADC voltage are discarded, not clipped. With the
+// requested 10k/10k panel divider, verify panel Voc remains below this range.
+#ifndef VOLTAGE_ADC_SAFE_MAX_MV
+#define VOLTAGE_ADC_SAFE_MAX_MV 2800
+#endif
+#ifndef SOLAR_MAX_VOLTAGE
+#define SOLAR_MAX_VOLTAGE 6.0f
+#endif
 
 // Solar charger settings are not used to configure hardware. Values are
 // reported only as design assumptions; verify TP4056/solar compatibility.
 #ifndef SOLAR_PANEL_RATED_VOLTAGE
-#define SOLAR_PANEL_RATED_VOLTAGE 6.0f
+#define SOLAR_PANEL_RATED_VOLTAGE 5.0f
 #endif
 #ifndef SOLAR_PANEL_RATED_POWER_W
 #define SOLAR_PANEL_RATED_POWER_W 1.0f

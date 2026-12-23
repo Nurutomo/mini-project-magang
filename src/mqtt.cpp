@@ -109,6 +109,7 @@ void publishPacket(const TelemetryPacket &packet, int8_t rssi) {
   if (packet.flags & FLAG_NTC_VALID) doc["tc"] = packet.batteryTempCentiC / 100.0f;
   if (packet.flags & FLAG_BATTERY_VALID) doc["bv"] = packet.batteryMilliVolts / 1000.0f;
   if (packet.flags & FLAG_PANEL_NTC_VALID) doc["ptc"] = packet.panelTempCentiC / 100.0f;
+  if (packet.flags & FLAG_SOLAR_VOLTAGE_VALID) doc["pv"] = packet.solarMilliVolts / 1000.0f;
   doc["s"] = packet.sequence;
   doc["h"] = packet.hop;
   doc["r"] = rssi;
@@ -132,11 +133,12 @@ void publishTestPacket() {
   packet.uptimeMs = millis();
   packet.hop = 0;
   packet.ttl = ESPNOW_TTL;
-  packet.flags = FLAG_LUX_VALID | FLAG_NTC_VALID | FLAG_BATTERY_VALID | FLAG_PANEL_NTC_VALID;
+  packet.flags = FLAG_LUX_VALID | FLAG_NTC_VALID | FLAG_BATTERY_VALID | FLAG_PANEL_NTC_VALID | FLAG_SOLAR_VOLTAGE_VALID;
   packet.luxCenti = random(0, 120000);
   packet.batteryTempCentiC = static_cast<int16_t>(random(2000, 4500));
   packet.batteryMilliVolts = static_cast<uint16_t>(random(3500, 4200));
   packet.panelTempCentiC = static_cast<int16_t>(random(2500, 6000));
+  packet.solarMilliVolts = static_cast<uint16_t>(random(4200, 5200));
   publishPacket(packet, static_cast<int8_t>(random(-80, -40)));
 }
 

@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import { BatteryMedium, SunMedium, Thermometer, Zap } from 'lucide-react';
+import { BatteryMedium, SunMedium, Thermometer, Zap, Cable } from 'lucide-react';
 import type { HistoryRow, LatestReadings } from '../lib/telemetry';
 import { formatNumber } from '../lib/format';
 
@@ -43,11 +43,15 @@ function Sparkline({ values, label }: { values: number[]; label: string }) {
   );
 }
 
-function series(history: HistoryRow[], key: keyof Pick<HistoryRow, 'lux' | 'temp' | 'panel' | 'battery'>) {
+function series(history: HistoryRow[], key: keyof Pick<HistoryRow, 'lux' | 'temp' | 'panel' | 'battery' | 'panelVoltage'>) {
   return history
     .map((row) => row[key])
     .filter((value): value is number => value !== null && Number.isFinite(value))
     .slice(-32);
+}
+
+export function panelVoltageStatus(reading: LatestReadings['panelVoltage']): string {
+  return reading ? `${reading.node} · pembagi 10 kΩ / 10 kΩ` : 'Belum ada pembacaan; cek Voc panel dan divider';
 }
 
 export function Metrics({ latest, history }: { latest: LatestReadings; history: HistoryRow[] }) {
@@ -120,6 +124,21 @@ export function Metrics({ latest, history }: { latest: LatestReadings; history: 
         <p className="metric-foot">
           {latest.battery ? `${latest.battery.node} · tegangan terukur` : 'Pembacaan divider opsional'}
         </p>
+      </article>
+
+      <article className="metric-card">
+        <div className="metric-top">
+          <span className="metric-label">Tegangan panel surya</span>
+          <span className="metric-icon metric-icon-solar">
+            <Cable size={18} aria-hidden="true" />
+          </span>
+        </div>
+        <div className="metric-value">
+          <span>{formatNumber(latest.panelVoltage?.value, 2)}</span>
+          <span className="metric-unit">V</span>
+        </div>
+        <Sparkline values={series(history, 'panelVoltage')} label="Tegangan panel surya" />
+        <p className="metric-foot">{panelVoltageStatus(latest.panelVoltage)}</p>
       </article>
     </section>
   );

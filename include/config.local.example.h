@@ -39,8 +39,13 @@
 // BH1750 I2C address is usually 0x23 (ADDR low) or 0x5C (ADDR high).
 #define BH1750_I2C_ADDRESS 0x23
 
-// Verify the divider ratio with the exact resistors used.
+// Both voltage inputs use a 10k/10k divider in the proposed C3 wiring.
+// Verify the measured battery and solar open-circuit voltage stays within the
+// configured ADC-safe range (VOLTAGE_ADC_SAFE_MAX_MV / SOLAR_MAX_VOLTAGE).
 #define BATTERY_DIVIDER_RATIO 2.0f
+#define SOLAR_DIVIDER_RATIO 2.0f
+#define SOLAR_PANEL_RATED_VOLTAGE 5.0f
+#define SOLAR_PANEL_RATED_POWER_W 1.0f
 
 // Both NTCs (battery and solar panel) use these thermistor constants.
 // Verify against the thermistor datasheet.

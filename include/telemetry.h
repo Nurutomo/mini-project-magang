@@ -5,9 +5,9 @@
 
 // Versioned application packet shared by sensor/relay nodes and gateway.
 static constexpr uint8_t TELEMETRY_MAGIC = 0xA7;
-static constexpr uint8_t TELEMETRY_VERSION = 4;
+static constexpr uint8_t TELEMETRY_VERSION = 5;
 static constexpr size_t NODE_ID_MAX_LEN = 20;
-static constexpr size_t TELEMETRY_WIRE_SIZE = 64;
+static constexpr size_t TELEMETRY_WIRE_SIZE = 66;
 
 struct __attribute__((packed)) TelemetryPacket {
   uint8_t magic;
@@ -22,6 +22,7 @@ struct __attribute__((packed)) TelemetryPacket {
   uint32_t luxCenti;
   int16_t batteryTempCentiC;
   uint16_t batteryMilliVolts;
+  uint16_t solarMilliVolts;
   int16_t panelTempCentiC;
   char from[NODE_ID_MAX_LEN];
 };
@@ -34,6 +35,7 @@ static constexpr uint8_t FLAG_NTC_VALID = 1 << 1;
 static constexpr uint8_t FLAG_BATTERY_VALID = 1 << 2;
 static constexpr uint8_t FLAG_PANEL_NTC_VALID = 1 << 3;
 static constexpr uint8_t FLAG_RELAYED = 1 << 4;
+static constexpr uint8_t FLAG_SOLAR_VOLTAGE_VALID = 1 << 5;
 
 // Broadcast ACK from the gateway, relayed back to the originating sensor.
 // The sensor removes a sample from its queue only after this frame arrives.

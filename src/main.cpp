@@ -1276,6 +1276,10 @@ void relayQueuedPackets() {
 
 #if defined(DEVICE_ROLE_GATEWAY) && DEVICE_ROLE_GATEWAY
 bool gatewayWifiWasConnected = false;
+bool gatewayRadioReady = false;
+bool gatewayRadioWarned = false;
+uint32_t gatewayRadioRetryAt = 0;
+constexpr uint32_t GATEWAY_RADIO_RETRY_MS = 5000;
 uint8_t gatewayRadioChannel = ESPNOW_CHANNEL;
 uint32_t lastWifiReconnectAttempt = 0;
 constexpr uint32_t WIFI_RECONNECT_MIN_MS = 5000;
@@ -1296,6 +1300,30 @@ struct SeenPacket { char nodeId[NODE_ID_MAX_LEN]; uint32_t sequence; };
 SeenPacket seenPackets[GATEWAY_DEDUP_SIZE]{};
 uint16_t seenCursor = 0;
 
+// ESP-NOW state is shared by every send path; keep one flag so no send runs
+// on a deinitialized radio (e.g. after a failed scan-restore or channel switch).
+bool startGatewayRadio(uint8_t channel) {
+  // A half-finished init would make esp_now_init() return "already initialized";
+  // clear it first so the periodic retry can really recover the radio.
+  if (!initMeshRadio(channel)) {
+    esp_now_deinit();
+    if (!initMeshRadio(channel)) {
+      gatewayRadioReady = false;
+      return false;
+    }
+  }
+  esp_now_register_recv_cb(onGatewayReceive);
+  if (gatewayRadioWarned) Serial.println("[gateway] ESP-NOW recovered");
+  gatewayRadioWarned = false;
+  gatewayRadioReady = true;
+  return true;
+}
+
+void stopGatewayRadio() {
+  gatewayRadioReady = false;
+  esp_now_deinit();
+}
+
 GatewayDisplaySnapshot gatewayDisplaySnapshot() {
   return {gatewayNodes, GATEWAY_DEDUP_SIZE, runtimeSensorIntervalMs, gatewayRadioChannel,
           gatewayRxCount, queueDropped, WiFi.status() == WL_CONNECTED, mqttConnected()};
@@ -1313,6 +1341,8 @@ void logGatewayPacket(const TelemetryPacket &packet, int8_t rssi, const char *st
     Serial.printf(" panel_temp=%.2f C", packet.panelTempCentiC / 100.0f);
   if (packet.flags & FLAG_BATTERY_VALID)
     Serial.printf(" battery=%.3f V", packet.batteryMilliVolts / 1000.0f);
+  if (packet.flags & FLAG_SOLAR_VOLTAGE_VALID)
+    Serial.printf(" panel_voltage=%.2f V", packet.solarMilliVolts / 1000.0f);
   Serial.println();
 }
 
@@ -1367,6 +1397,7 @@ bool duplicatePacket(const TelemetryPacket &packet) {
 }
 
 bool sendSyncBeacon(bool windowOpen) {
+  if (!gatewayRadioReady) return false;
   SyncBeacon beacon{};
   beacon.magic = SYNC_BEACON_MAGIC;
   beacon.version = SYNC_BEACON_VERSION;
@@ -1396,6 +1427,7 @@ bool sendSyncBeacon(bool windowOpen) {
 }
 
 void sendAck(const TelemetryPacket &packet) {
+  if (!gatewayRadioReady) return;
   AckPacket ack{};
   ack.magic = ACK_MAGIC;
   ack.version = ACK_VERSION;
@@ -1513,6 +1545,7 @@ void setup() {
   analogSetPinAttenuation(PANEL_NTC_ADC_PIN, ADC_11db);
 #if FEATURE_BATTERY_SENSE
   analogSetPinAttenuation(BATTERY_ADC_PIN, ADC_11db);
+  analogSetPinAttenuation(SOLAR_VOLTAGE_ADC_PIN, ADC_11db);
 #endif
   Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
   if (nodeConsoleEnabled) {
@@ -1521,7 +1554,7 @@ void setup() {
                   static_cast<unsigned long>(runtimeSensorIntervalMs / 1000UL));
     Serial.printf("[sensor] ADC ntc=GPIO%u panel_ntc=GPIO%u", NTC_ADC_PIN, PANEL_NTC_ADC_PIN);
 #if FEATURE_BATTERY_SENSE
-    Serial.printf(" battery=GPIO%u", BATTERY_ADC_PIN);
+    Serial.printf(" battery=GPIO%u solar_voltage=GPIO%u (verify Voc against ADC safety limit)", BATTERY_ADC_PIN, SOLAR_VOLTAGE_ADC_PIN);
 #endif
     Serial.printf(" samples=%u\n", ADC_SAMPLES);
   }
@@ -1574,8 +1607,7 @@ void setup() {
   {
     const uint8_t preWifiChannel = runtimeMeshChannel;
     gatewayRadioChannel = preWifiChannel;
-    if (initMeshRadio(preWifiChannel)) {
-      esp_now_register_recv_cb(onGatewayReceive);
+    if (startGatewayRadio(preWifiChannel)) {
       Serial.printf("[gateway] pre-WiFi ESP-NOW beacons on channel=%u\n", preWifiChannel);
       const uint32_t preBeaconEnd = millis() + 2000UL;  // 2 s window
       gatewayNextWindowAt     = millis() + runtimeSensorIntervalMs;
@@ -1592,7 +1624,7 @@ void setup() {
         }
         delay(5);
       }
-      esp_now_deinit();
+      stopGatewayRadio();
       gatewayRadioChannel = 0;  // Will be set properly after Wi-Fi/channel resolution below.
       Serial.println("[gateway] pre-WiFi beacon window done");
     }
@@ -1619,8 +1651,7 @@ void setup() {
   }
   gatewayRadioChannel = WiFi.status() == WL_CONNECTED
       ? static_cast<uint8_t>(WiFi.channel()) : runtimeMeshChannel;
-  if (initMeshRadio(gatewayRadioChannel)) {
-    esp_now_register_recv_cb(onGatewayReceive);
+  if (startGatewayRadio(gatewayRadioChannel)) {
     gatewayNextWindowAt = millis() + runtimeSensorIntervalMs;
     gatewayNextSensorSlotAt = gatewayNextWindowAt;
     gatewayWindowOpenedAt = 0;
@@ -1629,7 +1660,10 @@ void setup() {
     Serial.printf("[gateway] ESP-NOW listening channel=%u sensor interval=%lus beacon=%lums MQTT=%s:%u\n",
                   gatewayRadioChannel, static_cast<unsigned long>(runtimeSensorIntervalMs / 1000UL),
                   static_cast<unsigned long>(runtimeBeaconIntervalMs), mqttHostName().c_str(), mqttBrokerPort());
-  } else Serial.println("[gateway] ESP-NOW initialization failed");
+  } else {
+    gatewayRadioRetryAt = millis() + GATEWAY_RADIO_RETRY_MS;
+    Serial.println("[gateway] ESP-NOW initialization failed; will retry");
+  }
   updateGatewayDisplay(gatewayDisplaySnapshot(), true);
 #endif
 }
@@ -1691,16 +1725,17 @@ void loop() {
       Serial.println("WIFI_SCAN_DONE");
     }
     WiFi.scanDelete();
+    gatewayRadioReady = false;
     const uint8_t activeChannel = WiFi.status() == WL_CONNECTED
         ? static_cast<uint8_t>(WiFi.channel()) : gatewayRadioChannel;
     if (meshWasRunning && activeChannel >= 1 && activeChannel <= 13 &&
-        initMeshRadio(activeChannel)) {
+        startGatewayRadio(activeChannel)) {
       gatewayRadioChannel = activeChannel;
-      esp_now_register_recv_cb(onGatewayReceive);
       gatewayNextBeaconAt = millis();
       Serial.printf("[wifi] ESP-NOW restored on channel %u after scan\n", activeChannel);
     } else if (meshWasRunning) {
       Serial.println("[wifi] ERROR: ESP-NOW could not be restored after scan");
+      gatewayRadioRetryAt = millis() + GATEWAY_RADIO_RETRY_MS;
     }
   }
   const uint32_t meshNow = millis();
@@ -1715,6 +1750,9 @@ void loop() {
     gatewayWindowActive = false;
     if (static_cast<int32_t>(meshNow - gatewayNextWindowAt) >= 0)
       gatewayNextWindowAt = meshNow + runtimeSensorIntervalMs;
+    // Dashboard timing is driven from these real window events, not a fake cycle.
+    Serial.printf("[gateway] window close next=%lums\n",
+                  static_cast<unsigned long>(gatewayNextWindowAt - meshNow));
   }
   if (!gatewayWindowActive && static_cast<int32_t>(meshNow - gatewayNextWindowAt) >= 0) {
     gatewayWindowActive = true;
@@ -1723,6 +1761,22 @@ void loop() {
     if (static_cast<int32_t>(meshNow - gatewayNextWindowAt) >= 0)
       gatewayNextWindowAt = meshNow + runtimeSensorIntervalMs;
     gatewayNextSensorSlotAt = gatewayWindowOpenedAt;
+    Serial.printf("[gateway] window open ms=%lu\n",
+                  static_cast<unsigned long>(runtimeActiveWindowMs));
+  }
+  if (!gatewayRadioReady && static_cast<int32_t>(meshNow - gatewayRadioRetryAt) >= 0) {
+    const uint8_t activeChannel = WiFi.status() == WL_CONNECTED
+        ? static_cast<uint8_t>(WiFi.channel()) : gatewayRadioChannel;
+    if (activeChannel >= 1 && activeChannel <= 13 && startGatewayRadio(activeChannel)) {
+      gatewayRadioChannel = activeChannel;
+      gatewayNextBeaconAt = millis();
+    } else {
+      gatewayRadioRetryAt = millis() + GATEWAY_RADIO_RETRY_MS;
+      if (!gatewayRadioWarned) {
+        gatewayRadioWarned = true;
+        Serial.println("[gateway] ESP-NOW unavailable; beacon/ACK suppressed, retrying every 5s");
+      }
+    }
   }
   if (static_cast<int32_t>(meshNow - gatewayNextBeaconAt) >= 0) {
     const bool transitionBeacon = gatewayChannelChangePending;
@@ -1736,11 +1790,10 @@ void loop() {
         Serial.printf("[gateway] AP is still on channel %u; ESP-NOW migration cancelled\n",
                       static_cast<unsigned>(WiFi.channel()));
       } else {
-        esp_now_deinit();
+        stopGatewayRadio();
         gatewayRadioChannel = gatewayPendingChannel;
         runtimeMeshChannel = gatewayPendingChannel;
-        if (initMeshRadio(gatewayRadioChannel)) {
-          esp_now_register_recv_cb(onGatewayReceive);
+        if (startGatewayRadio(gatewayRadioChannel)) {
           gatewayNextWindowAt = millis() + runtimeSensorIntervalMs;
           gatewayNextSensorSlotAt = gatewayNextWindowAt;
           gatewayWindowOpenedAt = 0;
@@ -1751,6 +1804,7 @@ void loop() {
         } else {
           gatewayChannelChangePending = false;
           Serial.println("[gateway] channel switch failed; ESP-NOW is unavailable");
+          gatewayRadioRetryAt = millis() + GATEWAY_RADIO_RETRY_MS;
         }
       }
     }
@@ -1773,15 +1827,17 @@ void loop() {
       const uint8_t newChannel = static_cast<uint8_t>(WiFi.channel());
       if (newChannel != gatewayRadioChannel) {
         Serial.printf("[gateway] AP channel changed %u -> %u; restarting ESP-NOW on the new AP channel\n", gatewayRadioChannel, newChannel);
-        esp_now_deinit();
+        stopGatewayRadio();
         gatewayRadioChannel = newChannel;
-        if (initMeshRadio(gatewayRadioChannel)) {
-          esp_now_register_recv_cb(onGatewayReceive);
+        if (startGatewayRadio(gatewayRadioChannel)) {
           gatewayNextWindowAt = millis() + runtimeSensorIntervalMs;
           gatewayWindowActive = false;
           gatewayWindowOpenedAt = 0;
           gatewayNextBeaconAt = millis();
-        } else Serial.println("[gateway] ESP-NOW restart failed after AP channel change");
+        } else {
+          Serial.println("[gateway] ESP-NOW restart failed after AP channel change");
+          gatewayRadioRetryAt = millis() + GATEWAY_RADIO_RETRY_MS;
+        }
       }
       configTime(0, 0, NTP_SERVER_1, NTP_SERVER_2);
       markNtpSyncStarted();

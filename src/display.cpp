@@ -85,11 +85,10 @@ void updateGatewayDisplay(const GatewayDisplaySnapshot &snapshot, bool force) {
       else gatewayDisplay.println("Battery: --");
       if (packet.flags & FLAG_PANEL_NTC_VALID) gatewayDisplay.printf("Panel: %.1f C\n", packet.panelTempCentiC / 100.0f);
       else gatewayDisplay.println("Panel: --");
-      if (packet.flags & FLAG_BATTERY_VALID) gatewayDisplay.printf("Voltage: %.2f V\n", packet.batteryMilliVolts / 1000.0f);
-      else gatewayDisplay.println("Voltage: --");
+      if (packet.flags & FLAG_BATTERY_VALID) gatewayDisplay.printf("Batt: %.2f V\n", packet.batteryMilliVolts / 1000.0f);
+      if (packet.flags & FLAG_SOLAR_VOLTAGE_VALID) gatewayDisplay.printf("Solar: %.2f V\n", packet.solarMilliVolts / 1000.0f);
       gatewayDisplay.printf("Seq:%lu age:%lus\n", static_cast<unsigned long>(packet.sequence),
                             static_cast<unsigned long>((now - node.lastSeenMs) / 1000));
-      gatewayDisplay.println("Dist: RSSI needs calibration");
     }
   }
   gatewayDisplay.display();

@@ -52,10 +52,22 @@ TelemetryPacket collectTelemetry() {
   }
 
 #if FEATURE_BATTERY_SENSE
-  const float batteryV = readAdcMillivolts(BATTERY_ADC_PIN) * BATTERY_DIVIDER_RATIO / 1000.0f;
-  if (isfinite(batteryV) && batteryV > 0.1f && batteryV < 6.0f) {
+  // Equal 10k/10k dividers are only accepted while the ADC node stays below
+  // the conservative limit; high Voc readings are reported invalid, never clamped.
+  const uint16_t batteryAdcMv = readAdcMillivolts(BATTERY_ADC_PIN);
+  const float batteryV = batteryAdcMv * BATTERY_DIVIDER_RATIO / 1000.0f;
+  if (batteryAdcMv > 0 && batteryAdcMv < VOLTAGE_ADC_SAFE_MAX_MV &&
+      isfinite(batteryV) && batteryV > 0.1f && batteryV <= BATTERY_MAX_VOLTAGE) {
     packet.flags |= FLAG_BATTERY_VALID;
     packet.batteryMilliVolts = static_cast<uint16_t>(constrain(batteryV * 1000.0f, 0.0f, 65535.0f));
+  }
+
+  const uint16_t solarAdcMv = readAdcMillivolts(SOLAR_VOLTAGE_ADC_PIN);
+  const float solarV = solarAdcMv * SOLAR_DIVIDER_RATIO / 1000.0f;
+  if (solarAdcMv > 0 && solarAdcMv < VOLTAGE_ADC_SAFE_MAX_MV &&
+      isfinite(solarV) && solarV > 0.1f && solarV <= SOLAR_MAX_VOLTAGE) {
+    packet.flags |= FLAG_SOLAR_VOLTAGE_VALID;
+    packet.solarMilliVolts = static_cast<uint16_t>(constrain(solarV * 1000.0f, 0.0f, 65535.0f));
   }
 #endif
   return packet;

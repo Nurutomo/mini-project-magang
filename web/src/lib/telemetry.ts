@@ -3,6 +3,7 @@ export interface TelemetryFields {
   temp?: number;
   battery?: number;
   panel?: number;
+  panelVoltage?: number;
 }
 
 export interface ParsedMqttReading {
@@ -30,6 +31,7 @@ export interface HistoryRow {
   temp: number | null;
   battery: number | null;
   panel: number | null;
+  panelVoltage: number | null;
 }
 
 export interface NodeReading {
@@ -40,6 +42,9 @@ export interface NodeReading {
   relayed?: boolean;
   lux?: number;
   lux_lx?: number;
+  battery_v?: number;
+  panel_temp_c?: number;
+  panel_voltage_v?: number;
   received: number;
   data: Record<string, unknown>;
 }
@@ -49,6 +54,7 @@ export interface LatestReadings {
   temp?: { value: number; node: string };
   battery?: { value: number; node: string };
   panel?: { value: number; node: string };
+  panelVoltage?: { value: number; node: string };
   time?: number;
 }
 
@@ -84,6 +90,7 @@ export function parseMqttMessage(topic: string, payload: string): ParsedMqttRead
     ['tc', 'battery_temp_c'],
     ['bv', 'battery_v'],
     ['ptc', 'panel_temp_c'],
+    ['pv', 'panel_voltage_v'],
   ] as const;
 
   for (const [short, long] of fieldPairs) {
@@ -103,6 +110,7 @@ export function parseMqttMessage(topic: string, payload: string): ParsedMqttRead
     temp: numeric(record.tc ?? record.battery_temp_c),
     battery: numeric(record.bv ?? record.battery_v),
     panel: numeric(record.ptc ?? record.panel_temp_c),
+    panelVoltage: numeric(record.pv ?? record.panel_voltage_v),
   };
 
   return {
@@ -130,6 +138,7 @@ export function parseGatewayLine(line: string): ParsedGatewayReading | null {
   const temp = rest.match(/ battery_temp=([-\d.]+) C/);
   const panel = rest.match(/ panel_temp=([-\d.]+) C/);
   const battery = rest.match(/ battery=([-\d.]+) V/);
+  const panelVoltage = rest.match(/ panel_voltage=([-\d.]+) V/);
 
   const data: Record<string, unknown> = {
     s: Number(match[2]),
@@ -141,6 +150,7 @@ export function parseGatewayLine(line: string): ParsedGatewayReading | null {
   if (temp) data.tc = Number(temp[1]);
   if (panel) data.ptc = Number(panel[1]);
   if (battery) data.bv = Number(battery[1]);
+  if (panelVoltage) data.pv = Number(panelVoltage[1]);
 
   return {
     sourceId,
@@ -151,6 +161,7 @@ export function parseGatewayLine(line: string): ParsedGatewayReading | null {
       temp: numeric(data.tc),
       battery: numeric(data.bv),
       panel: numeric(data.ptc),
+      panelVoltage: numeric(data.pv),
     },
   };
 }
