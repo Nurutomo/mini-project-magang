@@ -23,7 +23,12 @@ mikrokontroler/
 │   ├── config.local.example.h
 │   └── telemetry.h
 ├── src/main.cpp
-├── web/index.html
+├── web/
+│   ├── package.json
+│   ├── vite.config.ts
+│   ├── tsconfig.json
+│   ├── index.html
+│   └── src/
 └── .github/workflows/pages.yml
 ```
 
@@ -128,21 +133,25 @@ Dashboard menyediakan uploader firmware via USB, serial monitor berbasis Web Ser
 
 Serial monitor memakai xterm.js pada 115200 baud secara default. Saat halaman dibuka, dashboard memeriksa port USB yang sudah diizinkan lalu menyambung otomatis; auto-reconnect juga mencoba membuka kembali port terpilih jika board sempat lepas. Sesudah upload, monitor mencoba aktif lagi setelah board restart. MQTT.js menyambungkan ulang otomatis, menyambung kembali saat halaman dibuka ulang bila pengaturan broker tersimpan, dan berlangganan kembali ke prefix aktif. Gateway memulai koneksi Wi-Fi di latar belakang agar ESP-NOW tidak tertahan; tiap percobaan dibatasi 20 detik, lalu dicoba ulang dengan backoff 5–60 detik. Modem sleep dinonaktifkan agar MQTT serta ESP-NOW lebih responsif.
 
-Web Serial memerlukan browser yang mendukung API tersebut dan secure context (HTTPS atau localhost); Firefox/Safari belum didukung secara universal. Library esptool-js dan xterm.js dimuat dari jsDelivr.
+Web Serial memerlukan browser yang mendukung API tersebut dan secure context (HTTPS atau localhost); Firefox/Safari belum didukung secara universal. Library frontend seperti esptool-js dan xterm.js dipaketkan oleh Vite dari dependensi npm.
 
 ## Web dashboard lokal
 
-Untuk mencoba tampilan statis, jalankan server dari folder proyek:
+Gunakan Node.js 22 seperti di CI. Pasang dependensi dan jalankan server pengembangan Vite dari folder `web`:
 
 ```sh
-python3 -m http.server 8000 --directory web
+cd web
+npm ci
+npm run dev
 ```
 
-Buka `http://localhost:8000`. Isi URL WebSocket broker dan prefix topik, lalu hubungkan. Preferensinya disimpan lokal pada browser. Web dashboard tidak menyediakan backend, autentikasi, penyimpanan historis, atau broker; semua itu memerlukan infrastruktur terpisah. MQTT.js dimuat dari jsDelivr versi tetap.
+Untuk memeriksa build produksi, jalankan `npm run build`, lalu sajikan `web/dist` dengan server statis (misalnya `python3 -m http.server 8000 --directory dist`). `npm test` menjalankan tes unit Vitest, sedangkan `npm run typecheck` memeriksa tipe TypeScript. Build memakai base relatif agar dapat diterbitkan di subpath GitHub Pages. Isi URL WebSocket broker dan prefix topik, lalu hubungkan. Preferensinya disimpan lokal pada browser. Web dashboard tidak menyediakan backend, autentikasi, penyimpanan historis, atau broker; semua itu memerlukan infrastruktur terpisah.
 
 ## Publikasi GitHub Pages
 
-Workflow `.github/workflows/pages.yml` membangun firmware sensor/relay dan gateway, membuat paket unduhan firmware dan manifest, lalu menerbitkan dashboard statis melalui GitHub Pages. Setelah proyek berada di repositori GitHub, aktifkan Pages dengan sumber **GitHub Actions**. Situs statis tetap perlu broker MQTT WebSocket yang dapat dijangkau browser.
+Workflow `.github/workflows/pages.yml` menjalankan `npm ci`, `npm test`, dan `npm run build` dalam job web terpisah dari build firmware. Sebelum deploy, workflow menggabungkan hasil build web dengan `commit.json` di root situs dan paket untuk keempat target (gateway dan sensor-relay untuk ESP32-C3 serta ESP32 klasik). Biner dan manifest tiap target tetap berada di `firmware/<target>/`, dan manifest kompatibilitas tetap di `firmware/manifest.json`. Build web lokal tidak menghasilkan file firmware tersebut.
+
+Aktifkan Pages dengan sumber **GitHub Actions**. Situs statis tetap perlu broker MQTT WebSocket yang dapat dijangkau browser.
 
 ## Batasan dan rencana uji
 
