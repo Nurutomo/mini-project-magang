@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import mqtt, { type MqttClient } from 'mqtt';
-import { validateBrokerUrl } from '../lib/validation';
+import { validateBrokerCredentials, validateBrokerUrl } from '../lib/validation';
 import { savePreferences } from '../lib/preferences';
 import { subscriptionChange } from '../lib/mqttTopics';
 
@@ -35,11 +35,16 @@ export function useMqtt(onMessage: (topic: string, payload: string) => void) {
     };
   }, []);
 
-  const connect = useCallback((brokerValue: string, prefixValue: string): boolean => {
+  const connect = useCallback((brokerValue: string, prefixValue: string, username = '', password = ''): boolean => {
     const url = brokerValue.trim();
     const validUrl = validateBrokerUrl(url);
     if (!validUrl.ok) {
       setStatus({ ok: false, message: validUrl.message });
+      return false;
+    }
+    const validCredentials = validateBrokerCredentials(username, password);
+    if (!validCredentials.ok) {
+      setStatus({ ok: false, message: validCredentials.message });
       return false;
     }
 
@@ -66,6 +71,7 @@ export function useMqtt(onMessage: (topic: string, payload: string) => void) {
         reconnectPeriod: 5_000,
         keepalive: 30,
         clientId: `solar-dashboard-${Math.random().toString(16).slice(2, 10)}`,
+        ...(username ? { username, password } : {}),
       });
       clientRef.current = activeClient;
 

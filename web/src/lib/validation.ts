@@ -1,7 +1,20 @@
 export type ValidationResult = { ok: true } | { ok: false; message: string };
 
-export const DEFAULT_BROKER_URL = 'wss://test.mosquitto.org:8081';
+export const DEFAULT_BROKER_URL = 'wss://broker.emqx.io:8084/mqtt';
 export const DEFAULT_TOPIC_PREFIX = 'unesa/ussc/sensor';
+
+export function validateBrokerCredentials(username: string, password: string): ValidationResult {
+  if (Boolean(username) !== Boolean(password)) {
+    return { ok: false, message: 'Isi username dan password keduanya, atau kosongkan keduanya.' };
+  }
+  if (/[\x00-\x20\x7F]/.test(username) || /[\x00-\x20\x7F]/.test(password)) {
+    return { ok: false, message: 'Username/password broker tidak boleh berisi spasi atau karakter kontrol.' };
+  }
+  if (username.length > 128 || password.length > 128) {
+    return { ok: false, message: 'Username/password broker maksimal 128 karakter.' };
+  }
+  return { ok: true };
+}
 
 export function cleanTopicPrefix(value: string): string {
   return value.trim().replace(/^\/+|\/+$/g, '') || DEFAULT_TOPIC_PREFIX;

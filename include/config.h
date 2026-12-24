@@ -225,11 +225,12 @@
 #ifndef OTA_ROOT_CA
 #define OTA_ROOT_CA ""
 #endif
+// Default public endpoint: wss://broker.emqx.io:8084/mqtt
 #ifndef MQTT_HOST
-#define MQTT_HOST "test.mosquitto.org"
+#define MQTT_HOST "broker.emqx.io"
 #endif
 #ifndef MQTT_PORT
-#define MQTT_PORT 1883
+#define MQTT_PORT 8084
 #endif
 #ifndef MQTT_CONFIG_NAMESPACE
 #define MQTT_CONFIG_NAMESPACE "mqtt"
@@ -263,7 +264,7 @@
 #endif
 // 0 = MQTT TCP via PubSubClient; 1 = MQTT over WebSocket (WSS by default).
 #ifndef MQTT_USE_WEBSOCKET
-#define MQTT_USE_WEBSOCKET 0
+#define MQTT_USE_WEBSOCKET 1
 #endif
 #ifndef MQTT_WS_TLS
 #define MQTT_WS_TLS 1
@@ -303,7 +304,10 @@
 #define RELAY_FORWARD_REPEATS 2
 #endif
 #ifndef RELAY_FORWARD_GAP_MS
-#define RELAY_FORWARD_GAP_MS 15
+#define RELAY_FORWARD_GAP_MS 25
+#endif
+#ifndef RELAY_FRAME_GAP_MS
+#define RELAY_FRAME_GAP_MS 30
 #endif
 #ifndef RELAY_SEND_TIMEOUT_MS
 #define RELAY_SEND_TIMEOUT_MS 50

@@ -4,13 +4,20 @@ import {
   DEFAULT_BROKER_URL,
   validateMeshSettings,
   validateMqttGateway,
+  validateBrokerCredentials,
   validateWifiCredentials,
   wifiCommand,
 } from '../lib/validation';
 
 describe('broker defaults', () => {
   it('uses the same broker host as the default gateway', () => {
-    expect(DEFAULT_BROKER_URL).toBe('wss://test.mosquitto.org:8081');
+    expect(DEFAULT_BROKER_URL).toBe('wss://broker.emqx.io:8084/mqtt');
+  });
+
+  it('accepts both optional broker credentials or neither', () => {
+    expect(validateBrokerCredentials('', '')).toEqual({ ok: true });
+    expect(validateBrokerCredentials('demo-user', 'demo-password')).toEqual({ ok: true });
+    expect(validateBrokerCredentials('demo-user', '')).toMatchObject({ ok: false });
   });
 });
 

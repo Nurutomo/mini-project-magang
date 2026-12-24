@@ -54,7 +54,8 @@
 .section-head h2, .control-intro h2 { font-size: clamp(1.35rem, 2.5vw, 1.78rem); }
 .section-kicker { display: flex; flex: 1 0 100%; align-items: center; gap: 7px; color: var(--accent); font-size: .74rem; font-weight: 750; }
 .section-meta, .flow-state { color: var(--muted); font: .72rem var(--font-mono); }
-.broker-form, .broker-prefix-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; margin-top: 12px; }
+.broker-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, .55fr) minmax(120px, .55fr) auto; align-items: end; gap: 8px; margin-top: 12px; }
+.broker-prefix-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; margin-top: 12px; }
 .field { display: grid; gap: 5px; min-width: 0; color: var(--ink-soft); font-size: .8rem; font-weight: 750; }
 .field small, .hint { color: var(--muted); font-size: .78rem; font-weight: 500; }
 input, select { display: block; width: 100%; min-width: 0; min-height: 42px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--inset); padding: 8px 10px; color: var(--ink); font: .82rem var(--font-body); }

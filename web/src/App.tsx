@@ -28,6 +28,9 @@ export default function App() {
   const [initialPrefs] = useState(() => loadPreferences());
   const [theme, setTheme] = useState<ThemeName>(() => initialPrefs.theme ?? preferredTheme());
   const [broker, setBroker] = useState(initialPrefs.prefs.broker);
+  const [brokerUsername, setBrokerUsername] = useState('');
+  const [brokerPassword, setBrokerPassword] = useState('');
+  const [brokerCredentialsNotice, setBrokerCredentialsNotice] = useState('');
   const [prefix, setPrefix] = useState(initialPrefs.prefs.prefix);
   const [mobilePane, setMobilePane] = useState<'dashboard' | 'controls'>('dashboard');
 
@@ -82,7 +85,13 @@ export default function App() {
   };
 
   const connectBroker = () => {
-    mqtt.connect(broker, prefix);
+    const hasCredentials = Boolean(brokerUsername || brokerPassword);
+    const connected = mqtt.connect(broker, prefix, brokerUsername, brokerPassword);
+    if (connected && hasCredentials) {
+      setBrokerCredentialsNotice('Kredensial dipakai untuk koneksi ini saja dan tidak disimpan. Masukkan lagi bila menyambungkan ulang.');
+      setBrokerUsername('');
+      setBrokerPassword('');
+    }
   };
 
   const saveBroker = () => {
@@ -237,9 +246,14 @@ export default function App() {
         <div className="top-grid">
           <BrokerConnection
             broker={broker}
+            username={brokerUsername}
+            password={brokerPassword}
             prefix={prefix}
             status={mqtt.status}
             onBrokerChange={setBroker}
+            onUsernameChange={(value) => { setBrokerUsername(value); setBrokerCredentialsNotice(''); }}
+            onPasswordChange={(value) => { setBrokerPassword(value); setBrokerCredentialsNotice(''); }}
+            credentialsNotice={brokerCredentialsNotice}
             onPrefixChange={setPrefix}
             onConnect={connectBroker}
             onSave={saveBroker}

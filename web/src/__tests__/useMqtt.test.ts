@@ -48,6 +48,20 @@ describe('useMqtt', () => {
     expect(result.current.status.ok).toBe(true);
   });
 
+  it('passes optional credentials to the MQTT client without persisting them', () => {
+    const client = fakeClient();
+    mockConnect.mockReturnValue(client);
+    const { result } = renderHook(() => useMqtt(vi.fn()));
+
+    act(() => result.current.connect('wss://broker.emqx.io:8084/mqtt', 'lab/topic', 'user-one', 'password-one'));
+
+    expect(mockConnect).toHaveBeenCalledWith('wss://broker.emqx.io:8084/mqtt', expect.objectContaining({
+      username: 'user-one',
+      password: 'password-one',
+    }));
+    expect(localStorage.getItem('solar-node-prefs')).not.toContain('password-one');
+  });
+
   it('keeps transient broker errors in retry status after a socket opens', () => {
     const client = fakeClient();
     client.connected = true;

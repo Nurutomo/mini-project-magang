@@ -45,7 +45,7 @@ type BoardFamily = 'ESP32' | 'ESP32-C3';
 type FirmwareRole = 'gateway' | 'sensor-relay';
 
 const CLEAR_WIFI_MESSAGE = 'Hapus profil Wi-Fi tersimpan di NVS gateway? Perangkat akan kehilangan kredensial Wi-Fi aktif.';
-const CLEAR_MQTT_MESSAGE = 'Reset broker MQTT tersimpan ke default test.mosquitto.org:1883? Gateway perlu reboot.';
+const CLEAR_MQTT_MESSAGE = 'Reset broker MQTT tersimpan ke default wss://broker.emqx.io:8084/mqtt? Gateway perlu reboot.';
 
 export function DeviceTools({ onLine, onTopicChange, theme }: DeviceToolsProps) {
   const [baudRate, setBaudRate] = useState('115200');
@@ -93,9 +93,9 @@ export function DeviceTools({ onLine, onTopicChange, theme }: DeviceToolsProps) 
   const [wifiNetworks, setWifiNetworks] = useState<ScanNetwork[]>([]);
   const [wifiSelection, setWifiSelection] = useState('');
 
-  const [mqttHost, setMqttHost] = useState('test.mosquitto.org');
-  const [mqttTransport, setMqttTransport] = useState<TransportMode>('tcp');
-  const [mqttPort, setMqttPort] = useState('1883');
+  const [mqttHost, setMqttHost] = useState('broker.emqx.io');
+  const [mqttTransport, setMqttTransport] = useState<TransportMode>('websocket');
+  const [mqttPort, setMqttPort] = useState('8084');
   const [mqttPath, setMqttPath] = useState('/mqtt');
   const [mqttTls, setMqttTls] = useState<TlsMode>('on');
   const [mqttUsername, setMqttUsername] = useState('');

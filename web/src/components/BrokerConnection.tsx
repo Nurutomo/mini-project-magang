@@ -7,16 +7,26 @@ import { StatusMessage } from './ui';
 export function BrokerConnection({
   broker,
   prefix,
+  username,
+  password,
+  credentialsNotice,
   status,
   onBrokerChange,
+  onUsernameChange,
+  onPasswordChange,
   onPrefixChange,
   onConnect,
   onSave,
 }: {
   broker: string;
   prefix: string;
+  username: string;
+  password: string;
+  credentialsNotice: string;
   status: ConnectionStatus;
   onBrokerChange: (value: string) => void;
+  onUsernameChange: (value: string) => void;
+  onPasswordChange: (value: string) => void;
   onPrefixChange: (value: string) => void;
   onConnect: () => void;
   onSave: () => void;
@@ -44,9 +54,27 @@ export function BrokerConnection({
             type="url"
             value={broker}
             onChange={(event) => onBrokerChange(event.target.value)}
-            placeholder="wss://broker.example:8081"
+            placeholder="wss://broker.emqx.io:8084/mqtt"
             autoComplete="url"
             required
+          />
+        </label>
+        <label className="field">
+          <span>Username (opsional)</span>
+          <input
+            type="text"
+            value={username}
+            onChange={(event) => onUsernameChange(event.target.value)}
+            autoComplete="username"
+          />
+        </label>
+        <label className="field">
+          <span>Password (opsional)</span>
+          <input
+            type="password"
+            value={password}
+            onChange={(event) => onPasswordChange(event.target.value)}
+            autoComplete="new-password"
           />
         </label>
         <button className="button button-primary" type="submit">
@@ -74,9 +102,10 @@ export function BrokerConnection({
       <StatusMessage error={!status.ok && /gagal|tidak valid|offline/i.test(status.message)}>
         {status.message}
       </StatusMessage>
+      {credentialsNotice ? <p className="muted-copy small" role="status">{credentialsNotice}</p> : null}
       <p className="muted-copy small">
         Topik data: <code>{buildTopicPreview(prefix)}</code>. URL WebSocket dan prefix disimpan lokal di
-        browser ini dan dipakai untuk menyambung ulang otomatis. Web dan gateway harus memakai broker serta prefix yang sama; broker publik dapat tidak tersedia atau diblokir jaringan.
+        browser ini dan dipakai untuk menyambung ulang otomatis. Username/password hanya dipakai saat menyambungkan dan tidak disimpan; masukkan lagi bila kredensial dibutuhkan setelah koneksi ulang. Web dan gateway harus memakai broker serta prefix yang sama; broker publik dapat tidak tersedia atau diblokir jaringan.
       </p>
     </section>
   );

@@ -224,6 +224,7 @@ uint32_t sampleTxStartedAt = 0;
 uint32_t sampleBatchDeadline = 0;
 uint32_t sampleBatchNextSendAt = 0;
 RTC_DATA_ATTR uint32_t rtcFallbackRemainingMs = 0;
+uint32_t relayNextFrameAt = 0;
 RTC_DATA_ATTR bool channelSwitchPending = false;
 RTC_DATA_ATTR uint8_t channelSwitchTarget = 0;
 uint32_t channelSwitchAt = 0;
@@ -851,8 +852,9 @@ void serviceNodeMesh() {
     const uint32_t sleepMs = nodeNextSlotAt - now;
     lastSyncSleepMs = sleepMs;
 #if defined(DEVICE_ROLE_RELAY) && DEVICE_ROLE_RELAY && ESPNOW_ENABLE_RELAY
-    // Let the main loop finish any in-flight relay forward before powering down.
+    // Leave a little radio airtime after the last frame before scheduled sleep.
     if (relayHasPendingWork()) return;
+    if (static_cast<int32_t>(relayNextFrameAt - now) > 0) return;
 #endif
     if (nodeRadioReady) { esp_now_deinit(); nodeRadioReady = false; }
     WiFi.mode(WIFI_OFF);
@@ -864,10 +866,12 @@ void serviceNodeMesh() {
       !sensorCollectionPending && !sampleBatchActive && !sampleTxPending &&
       (channelScanState.exhausted ||
        (channelScanState.scanning && !relayHasPendingWork()) ||
-       (unsentSampleCount == 0 || static_cast<int32_t>(now - nodeFallbackTransmitAt) < 0))) {
+       (!channelScanState.scanning && !channelScanState.exhausted &&
+        (unsentSampleCount == 0 || static_cast<int32_t>(now - nodeFallbackTransmitAt) < 0)))) {
     if (nodeConsoleEnabled) return;
 #if defined(DEVICE_ROLE_RELAY) && DEVICE_ROLE_RELAY && ESPNOW_ENABLE_RELAY
     if (relayHasPendingWork()) return;
+    if (static_cast<int32_t>(relayNextFrameAt - now) > 0) return;
 #endif
     if (nodeRadioReady) { esp_now_deinit(); nodeRadioReady = false; }
     WiFi.mode(WIFI_OFF);
@@ -1339,12 +1343,13 @@ bool queueRelayFrame(const void *data, size_t length, RelayFrameKind kind) {
   pendingRelayFrame.length = length;
   pendingRelayFrame.kind = kind;
   pendingRelayFrame.attempts = 0;
+  pendingRelayFrame.anySent = false;
   pendingRelayFrame.copiesLeft = kind == RelayFrameKind::Telemetry ? RELAY_FORWARD_REPEATS : 1;
   pendingRelayFrame.waiting = false;
   pendingRelayFrame.anySent = false;
   pendingRelayFrame.queuedBeacon = kind == RelayFrameKind::Beacon;
   const uint32_t now = millis();
-  pendingRelayFrame.retryAt = kind == RelayFrameKind::Beacon ? now : now + random(0, RELAY_JITTER_MS);
+  pendingRelayFrame.retryAt = now + random(10, RELAY_JITTER_MS + 1);
   return true;
 }
 
@@ -1435,8 +1440,12 @@ void serviceRelayQueues() {
 #if !(defined(DEVICE_ROLE_SENSOR) && DEVICE_ROLE_SENSOR)
   applyRelayChannelSwitch();
 #endif
+  const bool hadPendingRelay = pendingRelayFrame.kind != RelayFrameKind::None;
   serviceRelaySend();
-  if (pendingRelayFrame.kind != RelayFrameKind::None || !relayRadioAvailable()) return;
+  if (hadPendingRelay && pendingRelayFrame.kind == RelayFrameKind::None)
+    relayNextFrameAt = millis() + RELAY_FRAME_GAP_MS;
+  if (pendingRelayFrame.kind != RelayFrameKind::None || !relayRadioAvailable() ||
+      static_cast<int32_t>(millis() - relayNextFrameAt) < 0) return;
 
   RelayAckItem ackItem{};
   bool foundAck = false;
@@ -1501,9 +1510,7 @@ void serviceRelayQueues() {
   queueRelayFrame(&packet, sizeof(packet), RelayFrameKind::Telemetry);
 }
 
-bool relayHasPendingWork() {
-  if (pendingRelayFrame.kind != RelayFrameKind::None && !pendingRelayFrame.queuedBeacon) return true;
-  if (!relayRadioAvailable()) return false;
+bool relayHasQueuedWork() {
   bool queued = false;
   portENTER_CRITICAL(&relayMux);
   queued = relayTail != relayHead;
@@ -1515,6 +1522,10 @@ bool relayHasPendingWork() {
   queued = queued || hasPendingRelayBeacon;
   portEXIT_CRITICAL(&relayBeaconMux);
   return queued;
+}
+
+bool relayHasPendingWork() {
+  return pendingRelayFrame.kind != RelayFrameKind::None || relayHasQueuedWork();
 }
 #endif
 

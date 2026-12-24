@@ -24,15 +24,14 @@
 // #define OTA_MANIFEST_URL "https://nurutomo.github.io/mini-project-magang/firmware/gateway-esp32c3/manifest.json"
 // #define OTA_ROOT_CA ""
 
-#define MQTT_HOST "test.mosquitto.org"
-#define MQTT_PORT 1883
+#define MQTT_HOST "broker.emqx.io"
+#define MQTT_PORT 8084
 #define MQTT_USER ""
 #define MQTT_PASSWORD ""
-// MQTT over WebSocket (broker seperti hint-lab.id: WSS port 443, path /mqtt).
-// Port tetap memakai MQTT_PORT di atas.
-// #define MQTT_USE_WEBSOCKET 1
-// #define MQTT_WS_TLS 1
-// #define MQTT_WS_PATH "/mqtt"
+// Default broker: wss://broker.emqx.io:8084/mqtt.
+#define MQTT_USE_WEBSOCKET 1
+#define MQTT_WS_TLS 1
+#define MQTT_WS_PATH "/mqtt"
 
 // Must match the 2.4 GHz Wi-Fi AP channel used by the gateway.
 #define ESPNOW_CHANNEL 6
