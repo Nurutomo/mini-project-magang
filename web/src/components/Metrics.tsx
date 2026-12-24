@@ -1,7 +1,8 @@
-import { BatteryMedium, SunMedium, Thermometer, Zap, Cable } from 'lucide-react';
+import { BatteryMedium, SunMedium, Thermometer, Zap, Cable, Sun } from 'lucide-react';
 import type { HistoryRow, LatestReadings } from '../lib/telemetry';
 import { formatNumber } from '../lib/format';
 import { Sparkline, type SparkPoint } from './Sparkline';
+import { batteryPercentage, solarPercentage } from '../lib/powerLevel';
 
 function series(
   history: HistoryRow[],
@@ -85,9 +86,14 @@ export function Metrics({ latest, history }: { latest: LatestReadings; history: 
           <span>{formatNumber(latest.battery?.value, 3)}</span>
           <span className="metric-unit">V</span>
         </div>
+        <div className="power-level" role="img" aria-label={latest.battery ? `Skala tegangan baterai ${batteryPercentage(latest.battery.value)} persen, ${formatNumber(latest.battery.value, 3)} volt` : 'Tegangan baterai belum tersedia'}>
+          <BatteryMedium className="power-level-icon" size={24} aria-hidden="true" />
+          <div className="power-level-track"><span className="power-level-fill" style={{ width: `${batteryPercentage(latest.battery?.value) ?? 0}%` }} /></div>
+          <strong>{batteryPercentage(latest.battery?.value) === null ? '—' : `≈${batteryPercentage(latest.battery?.value)}%`}</strong>
+        </div>
         <Sparkline points={series(history, 'battery')} label="Tegangan baterai" unit="V" decimals={3} />
         <p className="metric-foot">
-          {latest.battery ? `${latest.battery.node} · tegangan terukur` : 'Pembacaan divider opsional'}
+          {latest.battery ? `${latest.battery.node} · estimasi linear 3,2–4,2 V; bukan state-of-charge terkalibrasi` : 'Pembacaan divider opsional'}
         </p>
       </article>
 
@@ -102,8 +108,13 @@ export function Metrics({ latest, history }: { latest: LatestReadings; history: 
           <span>{formatNumber(latest.panelVoltage?.value, 3)}</span>
           <span className="metric-unit">V</span>
         </div>
+        <div className="power-level power-level-solar" role="img" aria-label={latest.panelVoltage ? `Skala tegangan panel ${solarPercentage(latest.panelVoltage.value)} persen, ${formatNumber(latest.panelVoltage.value, 3)} volt` : 'Tegangan panel surya belum tersedia'}>
+          <Sun className="power-level-icon" size={24} aria-hidden="true" />
+          <div className="power-level-track"><span className="power-level-fill" style={{ width: `${solarPercentage(latest.panelVoltage?.value) ?? 0}%` }} /></div>
+          <strong>{solarPercentage(latest.panelVoltage?.value) === null ? '—' : `${solarPercentage(latest.panelVoltage?.value)}%`}</strong>
+        </div>
         <Sparkline points={series(history, 'panelVoltage')} label="Tegangan panel surya" unit="V" decimals={3} tone="solar" />
-        <p className="metric-foot">{panelVoltageStatus(latest.panelVoltage)}</p>
+        <p className="metric-foot">{panelVoltageStatus(latest.panelVoltage)} · skala tegangan 3–5 V, bukan daya panel</p>
       </article>
     </section>
   );

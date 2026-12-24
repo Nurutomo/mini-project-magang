@@ -76,7 +76,7 @@ export function BrokerConnection({
       </StatusMessage>
       <p className="muted-copy small">
         Topik data: <code>{buildTopicPreview(prefix)}</code>. URL WebSocket dan prefix disimpan lokal di
-        browser ini dan dipakai untuk menyambung ulang otomatis.
+        browser ini dan dipakai untuk menyambung ulang otomatis. Web dan gateway harus memakai broker serta prefix yang sama; broker publik dapat tidak tersedia atau diblokir jaringan.
       </p>
     </section>
   );

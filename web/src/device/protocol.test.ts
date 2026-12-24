@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   FIRMWARE_TARGETS,
+  firmwareChipFamily,
   firmwareChipMatches,
+  firmwareTargetForSelection,
   meshStatusForLine,
   parseFirmwareManifest,
   parseMeshConfig,
@@ -11,6 +13,26 @@ import {
   validFlashBaud,
   wifiScanAuth,
 } from './protocol';
+
+describe('firmware chip detection', () => {
+  it('detects only supported chip families from esptool names', () => {
+    expect(firmwareChipFamily('ESP32-C3 (QFN32) (revision v0.4)')).toBe('ESP32-C3');
+    expect(firmwareChipFamily('ESP32-D0WDQ6 (revision 1)')).toBe('ESP32');
+    expect(firmwareChipFamily('ESP32-S3 (QFN56) (revision v0.2)')).toBeNull();
+    expect(firmwareChipFamily('unknown')).toBeNull();
+  });
+});
+
+describe('firmware target selection', () => {
+  it('selects the chosen role for the detected chip family', () => {
+    expect(firmwareTargetForSelection('gateway', 'ESP32-C3')?.id).toBe('gateway-esp32c3');
+    expect(firmwareTargetForSelection('sensor-relay', 'ESP32')?.id).toBe('sensor-relay-esp32classic');
+  });
+
+  it('returns null until a supported chip is detected', () => {
+    expect(firmwareTargetForSelection('gateway', null)).toBeNull();
+  });
+});
 
 describe('firmware chip guard', () => {
   it('rejects a classic ESP32 firmware when a C3 is detected', () => {

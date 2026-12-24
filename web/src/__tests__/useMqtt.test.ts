@@ -41,11 +41,38 @@ describe('useMqtt', () => {
     mockConnect.mockReturnValue(client);
     const { result } = renderHook(() => useMqtt(vi.fn()));
 
-    act(() => result.current.connect('wss://test.mosquitto.org:8081', 'unesa/ussc/sensor'));
+    act(() => result.current.connect('wss://broker.emqx.io:8084/mqtt', 'unesa/ussc/sensor'));
     expect(mockConnect).toHaveBeenCalledOnce();
     act(() => client.handlers.get('connect')?.());
     expect(client.subscribe).toHaveBeenCalledWith('unesa/ussc/sensor/+/state', { qos: 0 }, expect.any(Function));
     expect(result.current.status.ok).toBe(true);
+  });
+
+  it('keeps transient broker errors in retry status after a socket opens', () => {
+    const client = fakeClient();
+    client.connected = true;
+    mockConnect.mockReturnValue(client);
+    const { result } = renderHook(() => useMqtt(vi.fn()));
+
+    act(() => result.current.connect('wss://broker.emqx.io:8084/mqtt', 'lab/topic'));
+    act(() => client.handlers.get('error')?.(new Error('keepalive timeout')));
+
+    expect(result.current.status.ok).toBe(false);
+    expect(result.current.status.message).toContain('Broker memberi error');
+    expect(result.current.status.message).toContain('keepalive timeout');
+  });
+
+  it('shows the broker error detail and suggests endpoint checks', () => {
+    const client = fakeClient();
+    mockConnect.mockReturnValue(client);
+    const { result } = renderHook(() => useMqtt(vi.fn()));
+
+    act(() => result.current.connect('wss://broker.emqx.io:8084/mqtt', 'unesa/ussc/sensor'));
+    act(() => client.handlers.get('error')?.(new Error('socket timeout')));
+
+    expect(result.current.status.ok).toBe(false);
+    expect(result.current.status.message).toContain('socket timeout');
+    expect(result.current.status.message).toContain('mencoba menghubungkan ulang');
   });
 
   it('switches prefix by subscribing to the new filter then unsubscribing the old one', () => {
@@ -53,7 +80,7 @@ describe('useMqtt', () => {
     mockConnect.mockReturnValue(client);
     const { result } = renderHook(() => useMqtt(vi.fn()));
 
-    act(() => result.current.connect('wss://test.mosquitto.org:8081', 'lab/old'));
+    act(() => result.current.connect('wss://broker.emqx.io:8084/mqtt', 'lab/old'));
     act(() => client.handlers.get('connect')?.());
     act(() => result.current.subscribePrefix('lab/new'));
 

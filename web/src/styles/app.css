@@ -83,6 +83,13 @@ input::placeholder { color: var(--muted); }
 .sparkline { position: relative; height: 62px; min-width: 0; margin-block: 6px 10px; }
 .sparkline canvas { display: block; }
 .sparkline-empty-label { position: absolute; inset: 0; display: grid; place-items: center; color: var(--faint); font: .68rem var(--font-mono); pointer-events: none; }
+.power-level { display: flex; align-items: center; gap: 9px; min-height: 30px; margin: 2px 0 4px; color: var(--accent); }
+.power-level-solar { color: var(--solar-strong); }
+.power-level-icon { flex: none; }
+.power-level-track { height: 8px; flex: 1; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--inset); }
+.power-level-fill { display: block; height: 100%; border-radius: inherit; background: currentColor; transition: width 180ms ease-out; }
+.power-level strong { min-width: 3.1ch; color: var(--ink-soft); font: 500 .72rem var(--font-mono); text-align: right; }
+@media (prefers-reduced-motion: reduce) { .power-level-fill { transition: none; } }
 .network-stage { overflow: hidden; background: var(--surface-solid); background-image: radial-gradient(var(--line-strong) .8px, transparent .8px); background-size: 16px 16px; border: 1px solid var(--line); border-radius: var(--radius-md); }
 .network-plot { width: 100%; height: auto; max-height: 380px; }
 .network-plot text { font-family: var(--font-mono); fill: var(--ink); font-size: 13px; paint-order: stroke; stroke: var(--surface-solid); stroke-width: 3px; stroke-linejoin: round; }

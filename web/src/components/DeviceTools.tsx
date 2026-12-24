@@ -14,8 +14,9 @@ import {
   type MqttGatewaySettings,
 } from '../lib/validation';
 import {
-  FIRMWARE_TARGETS,
+  firmwareChipFamily,
   firmwareChipMatches,
+  firmwareTargetForSelection,
   meshStatusForLine,
   parseFirmwareManifest,
   parseMeshConfig,
@@ -40,13 +41,17 @@ type AuthMode = 'psk' | 'enterprise';
 type TransportMode = 'tcp' | 'websocket';
 type TlsMode = 'on' | 'off';
 type ScanNetwork = NonNullable<ReturnType<typeof parseWifiScanLine>>;
+type BoardFamily = 'ESP32' | 'ESP32-C3';
+type FirmwareRole = 'gateway' | 'sensor-relay';
 
 const CLEAR_WIFI_MESSAGE = 'Hapus profil Wi-Fi tersimpan di NVS gateway? Perangkat akan kehilangan kredensial Wi-Fi aktif.';
 const CLEAR_MQTT_MESSAGE = 'Reset broker MQTT tersimpan ke default test.mosquitto.org:1883? Gateway perlu reboot.';
 
 export function DeviceTools({ onLine, onTopicChange, theme }: DeviceToolsProps) {
   const [baudRate, setBaudRate] = useState('115200');
-  const [flashTargetId, setFlashTargetId] = useState(FIRMWARE_TARGETS[0].id);
+  const [flashRole, setFlashRole] = useState<FirmwareRole>('gateway');
+  const [detectedChip, setDetectedChip] = useState<string | null>(null);
+  const [flashEraseAll, setFlashEraseAll] = useState(false);
   const [flashBaud, setFlashBaud] = useState('921600');
   const [flashStatus, setFlashStatus] = useState<Status>({
     message: 'Gunakan Chrome/Edge desktop melalui HTTPS. Pilih port di Serial monitor, lalu upload memakai port yang sama.',
@@ -98,7 +103,7 @@ export function DeviceTools({ onLine, onTopicChange, theme }: DeviceToolsProps) 
   const [mqttPrefix, setMqttPrefix] = useState('unesa/ussc/sensor');
   const [mqttStatus, setMqttStatus] = useState<Status>({ message: 'Hubungkan serial gateway terlebih dahulu. Password tidak disimpan di browser.', error: false });
 
-  const target = FIRMWARE_TARGETS.find((item) => item.id === flashTargetId) ?? FIRMWARE_TARGETS[0];
+  const chipFamily: BoardFamily | null = detectedChip ? firmwareChipFamily(detectedChip) : null;
   const connected = serialState.connected;
 
   const reportLine = useCallback((rawLine: string) => {
@@ -364,8 +369,12 @@ export function DeviceTools({ onLine, onTopicChange, theme }: DeviceToolsProps) 
       setFlashMessage('Kecepatan upload tidak valid.', true);
       return;
     }
+    if (!flashRole) {
+      setFlashMessage('Pilih peran firmware terlebih dahulu.', true);
+      return;
+    }
     if (!eraseConfirmed) {
-      setFlashMessage('Centang konfirmasi penghapusan flash terlebih dahulu.', true);
+      setFlashMessage('Centang konfirmasi sebelum upload.', true);
       return;
     }
     setFlashing(true);
@@ -376,20 +385,6 @@ export function DeviceTools({ onLine, onTopicChange, theme }: DeviceToolsProps) 
     try {
       setFlashMessage('Menyiapkan port serial yang sama…');
       port = await serialRef.current.pauseForFlash();
-      const base = new URL(`firmware/${target.id}/`, window.location.href);
-      const manifestResponse = await fetch(new URL('manifest.json', base));
-      if (!manifestResponse.ok) throw new Error(`Manifest tidak ditemukan (${manifestResponse.status})`);
-      const manifestResult = parseFirmwareManifest(await manifestResponse.json(), target);
-      if (!manifestResult.ok) throw new Error(manifestResult.message);
-      const files: { address: number; data: Uint8Array }[] = [];
-      for (const part of manifestResult.parts) {
-        const url = resolveFirmwarePartUrl(base, part.path, window.location.origin);
-        if (!url) throw new Error('Path firmware berada di luar origin halaman.');
-        setFlashMessage(`Unduh ${part.path}…`);
-        const response = await fetch(url);
-        if (!response.ok) throw new Error(`Unduhan gagal (${response.status}): ${part.path}`);
-        files.push({ address: part.offset, data: new Uint8Array(await response.arrayBuffer()) });
-      }
       const baud = Number(flashBaud);
       const { ESPLoader, Transport } = await import('esptool-js');
       transport = new Transport(port);
@@ -405,16 +400,43 @@ export function DeviceTools({ onLine, onTopicChange, theme }: DeviceToolsProps) 
         },
       });
       const detected = await loader.main();
-      if (!firmwareChipMatches(loader.chip.CHIP_NAME, target.chipFamily)) {
-        throw new Error(`Board terdeteksi sebagai ${loader.chip.CHIP_NAME}; firmware ini untuk ${target.chipFamily}. Tidak ada flash yang ditulis.`);
+      const detectedName = loader.chip.CHIP_NAME;
+      setDetectedChip(detectedName);
+      const detectedFamily = firmwareChipFamily(detectedName);
+      const selectedTarget = firmwareTargetForSelection(flashRole, detectedFamily);
+      if (!selectedTarget) {
+        throw new Error(`Board ${detectedName} belum didukung oleh firmware ini.`);
       }
-      setFlashMessage(`${detected} cocok; mulai flashing…`);
+      setDetectedChip(detectedName);
+      setFlashMessage(`Board terdeteksi: ${selectedTarget.label}. Menyiapkan firmware…`);
+      if (!firmwareChipMatches(detectedName, selectedTarget.chipFamily)) {
+        throw new Error(`Board terdeteksi sebagai ${loader.chip.CHIP_NAME}; firmware ini untuk ${selectedTarget.chipFamily}. Tidak ada flash yang ditulis.`);
+      }
+      const base = new URL(`firmware/${selectedTarget.id}/`, window.location.href);
+      const manifestResponse = await fetch(new URL('manifest.json', base));
+      if (!manifestResponse.ok) throw new Error(`Manifest tidak ditemukan (${manifestResponse.status})`);
+      const manifestResult = parseFirmwareManifest(await manifestResponse.json(), selectedTarget);
+      if (!manifestResult.ok) throw new Error(manifestResult.message);
+      const files: { address: number; data: Uint8Array }[] = [];
+      for (const part of manifestResult.parts) {
+        const url = resolveFirmwarePartUrl(base, part.path, window.location.origin);
+        if (!url) throw new Error('Path firmware berada di luar origin halaman.');
+        setFlashMessage(`Unduh ${part.path}…`);
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`Unduhan gagal (${response.status}): ${part.path}`);
+        files.push({ address: part.offset, data: new Uint8Array(await response.arrayBuffer()) });
+      }
+      if (flashEraseAll) {
+        setFlashMessage('Menghapus seluruh flash termasuk NVS…');
+        await loader.eraseFlash();
+      }
+      setFlashMessage(`${detected} cocok; ${flashEraseAll ? 'NVS juga akan dihapus' : 'NVS akan dipertahankan'}; mulai flashing…`);
       await loader.writeFlash({
         fileArray: files,
         flashSize: 'keep',
         flashMode: 'keep',
         flashFreq: 'keep',
-        eraseAll: true,
+        eraseAll: false,
         compress: true,
         reportProgress: (_index, written, total) => {
           const next = total ? Math.min(100, Math.round((written / total) * 100)) : 0;
@@ -459,12 +481,17 @@ export function DeviceTools({ onLine, onTopicChange, theme }: DeviceToolsProps) 
     <section className="control-deck device-tools" aria-label="Kontrol perangkat dan jaringan">
       <details className="panel device-panel" open>
         <summary className="device-summary">Unggah firmware <span>USB serial · ESP32</span></summary>
-        <p className="hint device-copy">Upload menggunakan port yang sama dengan serial monitor. Seluruh flash dan data NVS lama akan dihapus.</p>
+        <p className="hint device-copy">Chip ESP32 akan dideteksi otomatis saat upload dimulai. Pilih peran perangkat saja; board harus disambungkan lewat serial lebih dahulu.</p>
         <div className="field-grid">
-          <Field label="Firmware target">
-            <select value={flashTargetId} onChange={(event) => setFlashTargetId(event.target.value)}>
-              {FIRMWARE_TARGETS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+          <Field label="Peran perangkat">
+            <select value={flashRole ?? ''} onChange={(event) => setFlashRole(event.target.value as FirmwareRole || null)}>
+              <option value="">Pilih peran…</option>
+              <option value="gateway">Gateway + OLED</option>
+              <option value="sensor-relay">Sensor + relay</option>
             </select>
+          </Field>
+          <Field label="Board terdeteksi">
+            <input readOnly value={detectedChip ?? 'Akan dideteksi dari USB saat mulai upload'} />
           </Field>
           <Field label="Kecepatan upload">
             <select value={flashBaud} onChange={(event) => setFlashBaud(event.target.value)}>
@@ -472,17 +499,21 @@ export function DeviceTools({ onLine, onTopicChange, theme }: DeviceToolsProps) 
             </select>
           </Field>
         </div>
-        <p className="hint">Manifest firmware: <code>firmware/{target.id}/manifest.json</code></p>
+        <p className="hint">Firmware target akan dipilih setelah deteksi chip ESP32; manifest: <code>{flashRole && chipFamily ? `firmware/${firmwareTargetForSelection(flashRole, chipFamily)?.id}/manifest.json` : 'menunggu board'}</code></p>
         <div className="device-progress" role="progressbar" aria-label="Kemajuan upload firmware" aria-valuemin={0} aria-valuemax={100} aria-valuenow={flashProgress}>
           <span style={{ width: `${flashProgress}%` }} />
         </div>
         <label className="device-confirm">
+          <input type="checkbox" checked={flashEraseAll} disabled={flashing} onChange={(event) => { setFlashEraseAll(event.target.checked); setEraseConfirmed(false); }} />
+          <span>Hapus seluruh flash termasuk NVS. Jika tidak dicentang, firmware diperbarui tanpa menghapus NVS (profil Wi-Fi, broker MQTT, dan mesh dipertahankan).</span>
+        </label>
+        <label className="device-confirm">
           <input type="checkbox" checked={eraseConfirmed} disabled={flashing} onChange={(event) => setEraseConfirmed(event.target.checked)} />
-          <span>Saya memahami upload akan menghapus seluruh flash dan data NVS perangkat (profil Wi-Fi, broker MQTT, dan konfigurasi mesh).</span>
+          <span>Saya memahami firmware akan ditulis ke perangkat{flashEraseAll ? ' dan seluruh konfigurasi NVS akan dihapus' : '; konfigurasi NVS yang ada dipertahankan'}.</span>
         </label>
         <div className="actions device-actions">
           <Button variant="primary" type="button" onClick={() => void flashFirmware()} disabled={flashing || !connected || !eraseConfirmed}>
-            {flashing ? 'Mengunggah…' : 'Upload dan hapus flash'}
+            {flashing ? 'Mengunggah…' : flashEraseAll ? 'Upload dan hapus NVS' : 'Upload dan pertahankan NVS'}
           </Button>
         </div>
         <StatusMessage error={flashStatus.error}>{flashStatus.message}</StatusMessage>

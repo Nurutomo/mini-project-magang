@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
   cleanTopicPrefix,
+  DEFAULT_BROKER_URL,
   validateMeshSettings,
   validateMqttGateway,
   validateWifiCredentials,
 } from '../lib/validation';
+
+describe('broker defaults', () => {
+  it('uses the same broker host as the default gateway', () => {
+    expect(DEFAULT_BROKER_URL).toBe('wss://test.mosquitto.org:8081');
+  });
+});
 
 describe('topic prefix', () => {
   it('removes leading/trailing slashes and falls back to the default', () => {

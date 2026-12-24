@@ -7,6 +7,7 @@
 #include "display.h"
 #include "mqtt.h"
 #include "wifi-manager.h"
+#include "wifi-scan-lifecycle.h"
 #include "serial-commands.h"
 #include "data-transceive.h"
 
@@ -1685,67 +1686,63 @@ void loop() {
 #endif
 #if defined(DEVICE_ROLE_GATEWAY) && DEVICE_ROLE_GATEWAY
   pollSerialCommands();
-  const uint32_t scanCheckNow = millis();
-  if (gatewayWindowActive &&
-      static_cast<int32_t>(scanCheckNow - (gatewayWindowOpenedAt + runtimeActiveWindowMs)) >= 0) {
-    gatewayWindowActive = false;
-    if (static_cast<int32_t>(scanCheckNow - gatewayNextWindowAt) >= 0)
-      gatewayNextWindowAt = scanCheckNow + runtimeSensorIntervalMs;
-  }
-  const int32_t scanWindowDelay = static_cast<int32_t>(gatewayNextWindowAt - millis());
-  if (wifiScanRequestPending() && !gatewayWindowActive &&
-      scanWindowDelay > static_cast<int32_t>(runtimeActiveWindowMs + 30000UL)) {
+  if (wifiScanRequestPending()) {
     clearWifiScanRequest();
-    Serial.println("[wifi] scanning 2.4 GHz networks...");
     Serial.println("WIFI_SCAN_BEGIN");
-    const bool meshWasRunning = esp_now_deinit() == ESP_OK;
-    if (!meshWasRunning) Serial.println("[wifi] ESP-NOW stop failed before scan");
-    const int16_t count = WiFi.scanNetworks(false, true);
-    if (count < 0) {
-      Serial.printf("[wifi] scan failed (%d)\n", count);
-      Serial.println("WIFI_SCAN_DONE");
-    } else {
-      Serial.printf("[wifi] scan found %d network(s)\n", count);
-      for (int16_t i = 0; i < count; ++i) {
-        const wifi_auth_mode_t authMode = WiFi.encryptionType(i);
-        const char *authName = wifiAuthDisplayName(authMode);
-        JsonDocument scanResult;
-        scanResult["ssid"] = WiFi.SSID(i);
-        scanResult["rssi"] = WiFi.RSSI(i);
-        scanResult["channel"] = WiFi.channel(i);
-        scanResult["auth"] = authName;
-        scanResult["secure"] = authMode != WIFI_AUTH_OPEN;
-        Serial.print("WIFI_SCAN_JSON:");
-        serializeJson(scanResult, Serial);
-        Serial.println();
-        Serial.printf("[wifi] network ssid=\"%s\" rssi=%ld dBm auth=%s channel=%ld\n",
-                      WiFi.SSID(i).c_str(), static_cast<long>(WiFi.RSSI(i)),
-                      authName, static_cast<long>(WiFi.channel(i)));
-      }
-      Serial.println("WIFI_SCAN_DONE");
-    }
-    WiFi.scanDelete();
-    gatewayRadioReady = false;
-    const uint8_t activeChannel = WiFi.status() == WL_CONNECTED
-        ? static_cast<uint8_t>(WiFi.channel()) : gatewayRadioChannel;
-    if (meshWasRunning && activeChannel >= 1 && activeChannel <= 13 &&
-        startGatewayRadio(activeChannel)) {
-      gatewayRadioChannel = activeChannel;
-      gatewayNextBeaconAt = millis();
-      Serial.printf("[wifi] ESP-NOW restored on channel %u after scan\n", activeChannel);
-    } else if (meshWasRunning) {
-      Serial.println("[wifi] ERROR: ESP-NOW could not be restored after scan");
-      gatewayRadioRetryAt = millis() + GATEWAY_RADIO_RETRY_MS;
-    }
+    const bool scanned = runWifiScanWithRadio(
+      [&]() {
+        gatewayRadioReady = false;
+        const esp_err_t result = esp_now_deinit();
+        if (result == ESP_OK || result == ESP_ERR_ESPNOW_NOT_INIT) {
+          Serial.println("[wifi] ESP-NOW paused for scan");
+          return true;
+        }
+        Serial.printf("[wifi] scan failed: ESP-NOW could not stop (%d)\n", static_cast<int>(result));
+        gatewayRadioRetryAt = millis() + GATEWAY_RADIO_RETRY_MS;
+        return false;
+      },
+      [&]() {
+        Serial.println("[wifi] scanning 2.4 GHz networks...");
+        const int16_t count = WiFi.scanNetworks(false, true);
+        if (count < 0) {
+          Serial.printf("[wifi] scan failed (%d)\n", count);
+        } else {
+          Serial.printf("[wifi] scan found %d network(s)\n", count);
+          for (int16_t i = 0; i < count; ++i) {
+            const wifi_auth_mode_t authMode = WiFi.encryptionType(i);
+            const char *authName = wifiAuthDisplayName(authMode);
+            JsonDocument scanResult;
+            scanResult["ssid"] = WiFi.SSID(i);
+            scanResult["rssi"] = WiFi.RSSI(i);
+            scanResult["channel"] = WiFi.channel(i);
+            scanResult["auth"] = authName;
+            scanResult["secure"] = authMode != WIFI_AUTH_OPEN;
+            Serial.print("WIFI_SCAN_JSON:");
+            serializeJson(scanResult, Serial);
+            Serial.println();
+            Serial.printf("[wifi] network ssid=\"%s\" rssi=%ld dBm auth=%s channel=%ld\n",
+                          WiFi.SSID(i).c_str(), static_cast<long>(WiFi.RSSI(i)),
+                          authName, static_cast<long>(WiFi.channel(i)));
+          }
+        }
+        WiFi.scanDelete();
+      },
+      [&]() {
+        const uint8_t activeChannel = WiFi.status() == WL_CONNECTED
+            ? static_cast<uint8_t>(WiFi.channel()) : gatewayRadioChannel;
+        if (activeChannel >= 1 && activeChannel <= 13 && startGatewayRadio(activeChannel)) {
+          gatewayRadioChannel = activeChannel;
+          gatewayNextBeaconAt = millis();
+          Serial.printf("[wifi] ESP-NOW restored on channel %u after scan\n", activeChannel);
+        } else {
+          Serial.println("[wifi] ERROR: ESP-NOW could not be restored after scan; retry scheduled");
+          gatewayRadioRetryAt = millis() + GATEWAY_RADIO_RETRY_MS;
+        }
+      });
+    if (!scanned) Serial.println("[wifi] scan aborted; ESP-NOW recovery scheduled");
+    Serial.println("WIFI_SCAN_DONE");
   }
   const uint32_t meshNow = millis();
-  if (wifiScanRequestPending()) {
-    static uint32_t lastScanDeferralLog = 0;
-    if (meshNow - lastScanDeferralLog > 2000) {
-      Serial.println("[wifi] scan deferred until more than 30s outside the next mesh window");
-      lastScanDeferralLog = meshNow;
-    }
-  }
   if (gatewayWindowActive && static_cast<int32_t>(meshNow - (gatewayWindowOpenedAt + runtimeActiveWindowMs)) >= 0) {
     gatewayWindowActive = false;
     if (static_cast<int32_t>(meshNow - gatewayNextWindowAt) >= 0)

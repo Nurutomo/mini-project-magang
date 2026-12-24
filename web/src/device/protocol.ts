@@ -13,6 +13,19 @@ export const FIRMWARE_TARGETS: FirmwareTarget[] = [
 
 export const FLASH_BAUD_RATES = [115200, 230400, 460800, 921600];
 
+export type FirmwareRole = 'gateway' | 'sensor-relay';
+
+export function firmwareChipFamily(detected: string): FirmwareTarget['chipFamily'] | null {
+  if (firmwareChipMatches(detected, 'ESP32-C3')) return 'ESP32-C3';
+  if (firmwareChipMatches(detected, 'ESP32')) return 'ESP32';
+  return null;
+}
+
+export function firmwareTargetForSelection(role: FirmwareRole | null, chipFamily: FirmwareTarget['chipFamily'] | null): FirmwareTarget | null {
+  if ((role !== 'gateway' && role !== 'sensor-relay') || !chipFamily) return null;
+  return FIRMWARE_TARGETS.find((target) => target.id === `${role}-${chipFamily === 'ESP32-C3' ? 'esp32c3' : 'esp32classic'}`) ?? null;
+}
+
 export function firmwareChipMatches(detected: string, expected: FirmwareTarget['chipFamily']): boolean {
   const value = detected.trim().toUpperCase();
   if (expected === 'ESP32-C3') return /^ESP32-C3(?:\s|$)/.test(value);
