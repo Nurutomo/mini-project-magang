@@ -2,4 +2,6 @@
 #include "telemetry.h"
 
 String deviceId();
-TelemetryPacket collectTelemetry();
+bool beginTelemetryCollection();
+bool serviceTelemetryCollection();
+TelemetryPacket takeTelemetryCollection();

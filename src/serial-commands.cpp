@@ -2,6 +2,9 @@
 #include <WiFi.h>
 #include <esp_mac.h>
 #include <esp_system.h>
+#include <string>
+#include <vector>
+#include "serial-tokenizer.h"
 #include "config.h"
 #include "telemetry-module.h"
 #include "wifi-manager.h"
@@ -19,8 +22,9 @@ void printWifiHelp() {
   Serial.println("  wifi show                       show the active profile (password hidden)");
   Serial.println("  wifi scan                       queue a 2.4 GHz network scan");
   Serial.println("  wifi set <ssid> <password>      WPA2-PSK profile (empty password = open)");
+  Serial.println("                                  Quote values containing spaces; escape \\\" and \\\\.");
   Serial.println("  wifi enterprise <ssid> <username> <password> [identity]");
-  Serial.println("                                  WPA2-Enterprise PEAP/MSCHAPv2 profile");
+  Serial.println("                                  WPA2-Enterprise PEAP/MSCHAPv2; quote spaced values");
   Serial.println("  wifi ca <single-line PEM>       set CA (escape newlines as \\n)");
   Serial.println("  wifi ca clear                   remove the CA from the active profile");
   Serial.println("  wifi save | wifi apply          persist to NVS | connect now");
@@ -65,42 +69,37 @@ void printHelp() {
   Serial.println("[help] The firmware does not echo commands; your terminal may.");
 }
 
-bool isTokenField(const String &value, size_t maxLength) {
-  if (value.isEmpty() || value.length() > maxLength) return false;
+bool validWifiField(const String &value, size_t maxLength, bool allowEmpty = false) {
+  if ((!allowEmpty && value.isEmpty()) || value.length() > maxLength) return false;
   for (size_t i = 0; i < value.length(); ++i) {
     const unsigned char c = static_cast<unsigned char>(value[i]);
-    if (c <= 0x20 || c == 0x7F) return false; // No spaces, newlines, or control chars.
+    if (c < 0x20 || c == 0x7F) return false;
   }
   return true;
 }
 
-bool parseEnterpriseProfile(const String &fields, WifiProfile &profile) {
-  String tokens[4];
-  uint8_t count = 0;
-  size_t pos = 0;
-  while (pos < fields.length() && count < 4) {
-    while (pos < fields.length() && isspace(static_cast<unsigned char>(fields[pos]))) ++pos;
-    if (pos >= fields.length()) break;
-    const size_t start = pos;
-    while (pos < fields.length() && !isspace(static_cast<unsigned char>(fields[pos]))) ++pos;
-    tokens[count++] = fields.substring(start, pos);
-  }
-  bool tooManyFields = false;
-  while (pos < fields.length()) {
-    if (!isspace(static_cast<unsigned char>(fields[pos]))) { tooManyFields = true; break; }
-    ++pos;
-  }
-  if (count < 3 || tooManyFields) {
-    Serial.println("[wifi] usage: wifi enterprise <ssid> <username> <password> [identity]");
+bool parseWifiTokens(const String &command, std::vector<String> &tokens) {
+  std::vector<std::string> parsed;
+  const std::string input(command.c_str(), command.length());
+  if (!parseSerialTokens(input, parsed)) return false;
+  tokens.clear();
+  tokens.reserve(parsed.size());
+  for (const auto &token : parsed) tokens.emplace_back(token.c_str());
+  return true;
+}
+
+bool parseEnterpriseProfile(const std::vector<String> &tokens, WifiProfile &profile) {
+  if (tokens.size() < 5 || tokens.size() > 6) {
+    Serial.println("[wifi] usage: wifi enterprise <ssid> <username> <password> [identity]; quote fields containing spaces");
     return false;
   }
-  const String &ssid = tokens[0];
-  const String &username = tokens[1];
-  const String &password = tokens[2];
-  const String &identity = count > 3 ? tokens[3] : username;
-  if (!isTokenField(ssid, 32) || !isTokenField(username, 128) ||
-      !isTokenField(password, 63) || !isTokenField(identity, 128)) {
-    Serial.println("[wifi] invalid enterprise fields; each field must be one token (no spaces/newlines); SSID<=32, username/identity<=128, password 1..63");
+  const String &ssid = tokens[2];
+  const String &username = tokens[3];
+  const String &password = tokens[4];
+  const String &identity = tokens.size() > 5 ? tokens[5] : username;
+  if (!validWifiField(ssid, 32) || !validWifiField(username, 128) ||
+      !validWifiField(password, 63) || !validWifiField(identity, 128)) {
+    Serial.println("[wifi] invalid enterprise fields; check lengths and control characters");
     return false;
   }
   profile.ssid = ssid;
@@ -177,21 +176,24 @@ void pollSerialCommands() {
           Serial.println("[wifi] CA set; use 'wifi save' to persist");
         }
       } else if (serialCommand.startsWith("wifi enterprise ")) {
-        if (parseEnterpriseProfile(serialCommand.substring(16), profile)) {
+        std::vector<String> wifiTokens;
+        if (!parseWifiTokens(serialCommand, wifiTokens)) {
+          Serial.println("[wifi] invalid quoting; use double quotes and escape only \\\" or \\\\.");
+        } else if (parseEnterpriseProfile(wifiTokens, profile)) {
           setWifiProfile(profile);
           Serial.println("[wifi] enterprise profile set (password hidden); use 'wifi save' then 'wifi apply'");
         }
       } else if (serialCommand.startsWith("wifi set ")) {
-        String fields = serialCommand.substring(9);
-        fields.trim();
-        const int split = fields.indexOf(' ');
-        if (split <= 0 || split == static_cast<int>(fields.length()) - 1) {
-          Serial.println("[wifi] usage: wifi set <ssid> <password>");
+        std::vector<String> wifiTokens;
+        if (!parseWifiTokens(serialCommand, wifiTokens)) {
+          Serial.println("[wifi] invalid quoting; use double quotes and escape only \\\" or \\\\.");
+        } else if (wifiTokens.size() != 4) {
+          Serial.println("[wifi] usage: wifi set <ssid> <password>; quote values containing spaces");
         } else {
-          const String ssid = fields.substring(0, split);
-          const String password = fields.substring(split + 1);
-          if (ssid.length() > 32 || password.length() > 63 || ssid.indexOf(' ') >= 0) {
-            Serial.println("[wifi] invalid PSK profile; SSID must be space-free (max 32); password max 63");
+          const String &ssid = wifiTokens[2];
+          const String &password = wifiTokens[3];
+          if (!validWifiField(ssid, 32) || !validWifiField(password, 63, true)) {
+            Serial.println("[wifi] invalid PSK profile; SSID<=32, password<=63, no control characters");
           } else {
             profile.ssid = ssid;
             profile.password = password;

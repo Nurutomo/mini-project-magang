@@ -12,6 +12,7 @@
 //   wifi ca <PEM certificate on one line>
 //   wifi save
 // For WPA2-PSK use: wifi set <ssid> <password>, then wifi save.
+// Quote any field containing spaces, e.g. wifi set "Home Network" "secret phrase".
 #define EDUROAM_USERNAME "nama.pengguna@institusi.ac.id"
 #define EDUROAM_IDENTITY EDUROAM_USERNAME
 #define EDUROAM_PASSWORD "GANTI-DENGAN-PASSWORD"

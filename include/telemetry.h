@@ -1,13 +1,16 @@
 #pragma once
 
 #include <Arduino.h>
+#include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+#include "packet-checksum.h"
 
 // Versioned application packet shared by sensor/relay nodes and gateway.
 static constexpr uint8_t TELEMETRY_MAGIC = 0xA7;
-static constexpr uint8_t TELEMETRY_VERSION = 5;
+static constexpr uint8_t TELEMETRY_VERSION = 6;
 static constexpr size_t NODE_ID_MAX_LEN = 20;
-static constexpr size_t TELEMETRY_WIRE_SIZE = 66;
+static constexpr size_t TELEMETRY_WIRE_SIZE = 70;
 
 struct __attribute__((packed)) TelemetryPacket {
   uint8_t magic;
@@ -25,6 +28,7 @@ struct __attribute__((packed)) TelemetryPacket {
   uint16_t solarMilliVolts;
   int16_t panelTempCentiC;
   char from[NODE_ID_MAX_LEN];
+  uint32_t checksum;
 };
 
 static_assert(sizeof(TelemetryPacket) == TELEMETRY_WIRE_SIZE,
@@ -41,7 +45,7 @@ static constexpr uint8_t FLAG_SOLAR_VOLTAGE_VALID = 1 << 5;
 // The sensor removes a sample from its queue only after this frame arrives.
 static constexpr uint8_t ACK_MAGIC = 0xC6;
 static constexpr uint8_t ACK_VERSION = 1;
-static constexpr size_t ACK_WIRE_SIZE = 49;
+static constexpr size_t ACK_WIRE_SIZE = 53;
 static constexpr uint8_t FLAG_ACK_RELAYED = 1 << 0;
 struct __attribute__((packed)) AckPacket {
   uint8_t magic;
@@ -52,6 +56,7 @@ struct __attribute__((packed)) AckPacket {
   char fromId[NODE_ID_MAX_LEN];
   uint8_t ttl;
   uint8_t flags;
+  uint32_t checksum;
 };
 static_assert(sizeof(AckPacket) == ACK_WIRE_SIZE, "Unexpected ACK layout");
 
@@ -60,8 +65,8 @@ static_assert(sizeof(AckPacket) == ACK_WIRE_SIZE, "Unexpected ACK layout");
 // fromId is the originating gateway; relays preserve it, so a node that hears
 // only a relayed beacon still knows the schedule came from the gateway.
 static constexpr uint8_t SYNC_BEACON_MAGIC = 0xB8;
-static constexpr uint8_t SYNC_BEACON_VERSION = 3;
-static constexpr size_t SYNC_BEACON_WIRE_SIZE = 55;
+static constexpr uint8_t SYNC_BEACON_VERSION = 4;
+static constexpr size_t SYNC_BEACON_WIRE_SIZE = 59;
 static constexpr uint8_t FLAG_BEACON_RELAYED = 1 << 0;
 struct __attribute__((packed)) SyncBeacon {
   uint8_t magic;
@@ -79,15 +84,43 @@ struct __attribute__((packed)) SyncBeacon {
   char fromId[NODE_ID_MAX_LEN];
   uint8_t ttl;
   uint8_t flags;
+  uint32_t checksum;
 };
 
 static_assert(sizeof(SyncBeacon) == SYNC_BEACON_WIRE_SIZE,
               "Unexpected sync beacon layout");
 
+inline uint32_t telemetryChecksum(const TelemetryPacket &packet) {
+  TelemetryPacket canonical = packet;
+  canonical.attempt = canonical.hop = canonical.ttl = canonical.flags = 0;
+  memset(canonical.from, 0, sizeof(canonical.from));
+  canonical.checksum = 0;
+  return crc32(reinterpret_cast<const uint8_t *>(&canonical), offsetof(TelemetryPacket, checksum));
+}
+
+inline uint32_t ackChecksum(const AckPacket &ack) {
+  AckPacket canonical = ack;
+  canonical.ttl = canonical.flags = 0;
+  canonical.checksum = 0;
+  return crc32(reinterpret_cast<const uint8_t *>(&canonical), offsetof(AckPacket, checksum));
+}
+
+inline uint32_t syncBeaconChecksum(const SyncBeacon &beacon) {
+  SyncBeacon canonical = beacon;
+  canonical.ttl = canonical.flags = 0;
+  canonical.checksum = 0;
+  return crc32(reinterpret_cast<const uint8_t *>(&canonical), offsetof(SyncBeacon, checksum));
+}
+
+inline void sealTelemetryPacket(TelemetryPacket &packet) { packet.checksum = telemetryChecksum(packet); }
+inline void sealAckPacket(AckPacket &ack) { ack.checksum = ackChecksum(ack); }
+inline void sealSyncBeacon(SyncBeacon &beacon) { beacon.checksum = syncBeaconChecksum(beacon); }
+
 inline bool isValidSyncBeacon(const uint8_t *data, size_t len) {
   if (!data || len != SYNC_BEACON_WIRE_SIZE) return false;
   const auto *beacon = reinterpret_cast<const SyncBeacon *>(data);
-  return beacon->magic == SYNC_BEACON_MAGIC &&
+  return beacon->checksum == syncBeaconChecksum(*beacon) &&
+         beacon->magic == SYNC_BEACON_MAGIC &&
          beacon->version == SYNC_BEACON_VERSION &&
          beacon->fromId[NODE_ID_MAX_LEN - 1] == '\0' && beacon->fromId[0] != '\0' &&
          beacon->ttl <= 8 &&
@@ -110,6 +143,7 @@ inline bool isValidSyncBeacon(const uint8_t *data, size_t len) {
 inline bool isValidTelemetryPacket(const uint8_t *data, size_t len) {
   if (data == nullptr || len != sizeof(TelemetryPacket)) return false;
   const auto *packet = reinterpret_cast<const TelemetryPacket *>(data);
+  if (packet->checksum != telemetryChecksum(*packet)) return false;
   if (packet->magic != TELEMETRY_MAGIC || packet->version != TELEMETRY_VERSION) return false;
   if (packet->nodeId[NODE_ID_MAX_LEN - 1] != '\0' || packet->nodeId[0] == '\0' ||
       packet->from[NODE_ID_MAX_LEN - 1] != '\0' || packet->from[0] == '\0') return false;
@@ -119,7 +153,8 @@ inline bool isValidTelemetryPacket(const uint8_t *data, size_t len) {
 inline bool isValidAckPacket(const uint8_t *data, size_t len) {
   if (data == nullptr || len != sizeof(AckPacket)) return false;
   const auto *ack = reinterpret_cast<const AckPacket *>(data);
-  return ack->magic == ACK_MAGIC && ack->version == ACK_VERSION &&
+  return ack->checksum == ackChecksum(*ack) &&
+         ack->magic == ACK_MAGIC && ack->version == ACK_VERSION &&
          ack->target[NODE_ID_MAX_LEN - 1] == '\0' && ack->target[0] != '\0' &&
          ack->fromId[NODE_ID_MAX_LEN - 1] == '\0' && ack->fromId[0] != '\0' &&
          ack->ttl <= 8;

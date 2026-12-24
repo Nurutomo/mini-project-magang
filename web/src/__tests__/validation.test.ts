@@ -5,6 +5,7 @@ import {
   validateMeshSettings,
   validateMqttGateway,
   validateWifiCredentials,
+  wifiCommand,
 } from '../lib/validation';
 
 describe('broker defaults', () => {
@@ -25,9 +26,28 @@ describe('Wi-Fi validation', () => {
     expect(validateWifiCredentials({ auth: 'psk', ssid: 'Lab-Solar', password: 'secret' })).toEqual({ ok: true });
   });
 
-  it('requires no spaces or line breaks in serial credentials', () => {
-    expect(validateWifiCredentials({ auth: 'psk', ssid: 'Lab Solar', password: 'secret' }).ok).toBe(false);
+  it('accepts spaced SSID and WPA2 password, quoting serial arguments', () => {
+    const credentials = { auth: 'psk' as const, ssid: 'Lab Solar', password: 'two words here' };
+    expect(validateWifiCredentials(credentials)).toEqual({ ok: true });
+    expect(wifiCommand(credentials)).toBe('wifi set "Lab Solar" "two words here"');
+  });
+
+  it('accepts spaced enterprise SSID, username, password, and identity', () => {
+    const credentials = {
+      auth: 'enterprise' as const,
+      ssid: 'Campus Guest WiFi',
+      username: 'Seto Name',
+      password: 'secret phrase',
+      identity: 'Outer Identity',
+    };
+    expect(validateWifiCredentials(credentials)).toEqual({ ok: true });
+    expect(wifiCommand(credentials)).toBe('wifi enterprise "Campus Guest WiFi" "Seto Name" "secret phrase" "Outer Identity"');
+  });
+
+  it('rejects control characters and unsupported quote or slash escaping', () => {
     expect(validateWifiCredentials({ auth: 'psk', ssid: 'Lab', password: 'se\ncret' }).ok).toBe(false);
+    expect(validateWifiCredentials({ auth: 'psk', ssid: 'Lab', password: 'say "hi"' }).ok).toBe(false);
+    expect(validateWifiCredentials({ auth: 'psk', ssid: 'Lab', password: 'a\\b' }).ok).toBe(false);
   });
 
   it('requires an enterprise username', () => {

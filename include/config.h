@@ -15,7 +15,7 @@
 #error "Build one of the gateway-* or sensor-relay-* environments for esp32c3 or esp32classic."
 #endif
 
-#define FW_VERSION "0.2.7"
+#define FW_VERSION "0.3.0"
 
 #ifndef NODE_ID
 #define NODE_ID ""
@@ -31,7 +31,7 @@
 #define ESPNOW_ENABLE_RELAY 1
 #endif
 #ifndef SAMPLE_INTERVAL_S
-#define SAMPLE_INTERVAL_S 300
+#define SAMPLE_INTERVAL_S 30
 #endif
 #ifndef SYNC_BEACON_INTERVAL_MS
 #define SYNC_BEACON_INTERVAL_MS 1000

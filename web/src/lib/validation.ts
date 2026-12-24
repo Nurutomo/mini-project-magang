@@ -35,19 +35,20 @@ export function validateWifiCredentials(input: WifiCredentials): ValidationResul
   if (input.auth === 'enterprise' && !username) {
     return { ok: false, message: 'Username enterprise wajib diisi.' };
   }
-  if ([ssid, username, password, identity].some((value) => /[\r\n]/.test(value))) {
+  if ([ssid, username, password, identity].some((value) => /[\x00-\x1F\x7F]/.test(value))) {
     return { ok: false, message: 'Field tidak boleh berisi baris baru.' };
   }
-  if (/\s/.test(ssid)) {
-    return { ok: false, message: 'SSID harus satu token tanpa spasi.' };
+  if (/"|\\/.test(ssid) || [username, identity].some((value) => /"|\\/.test(value))) {
+    return { ok: false, message: 'SSID, username, dan identity tidak boleh memakai tanda kutip atau backslash.' };
   }
-  if (input.auth === 'enterprise' && [username, password, identity].some((value) => /\s/.test(value))) {
-    return {
-      ok: false,
-      message: 'Untuk keamanan parser serial, field tidak dapat berisi spasi/baris baru.',
-    };
+  if (password.includes('"') || password.includes('\\')) {
+    return { ok: false, message: 'Password tidak boleh memakai tanda kutip atau backslash.' };
   }
   return { ok: true };
+}
+
+function serialQuote(value: string): string {
+  return /\s/.test(value) ? `"${value}"` : value;
 }
 
 export function wifiCommand(input: WifiCredentials): string {
@@ -55,8 +56,8 @@ export function wifiCommand(input: WifiCredentials): string {
   const username = input.username?.trim() ?? '';
   const identity = input.identity?.trim() ?? '';
   return input.auth === 'enterprise'
-    ? `wifi enterprise ${ssid} ${username} ${input.password}${identity ? ` ${identity}` : ''}`
-    : `wifi set ${ssid} ${input.password}`;
+    ? `wifi enterprise ${serialQuote(ssid)} ${serialQuote(username)} ${serialQuote(input.password)}${identity ? ` ${serialQuote(identity)}` : ''}`
+    : `wifi set ${serialQuote(ssid)} ${serialQuote(input.password)}`;
 }
 
 export interface MeshSettings {

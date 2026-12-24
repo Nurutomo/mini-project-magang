@@ -560,7 +560,7 @@ export function DeviceTools({ onLine, onTopicChange, theme }: DeviceToolsProps) 
 
       <details className="panel device-panel">
         <summary className="device-summary">Pengaturan Wi-Fi gateway <span>serial USB · 2,4 GHz</span></summary>
-        <p className="hint device-copy">Password hanya dikirim ke gateway melalui USB; tidak disimpan di browser. Perintah serial menggunakan spasi sebagai pemisah.</p>
+        <p className="hint device-copy">Kredensial hanya dikirim ke gateway lewat USB. SSID, username, identity, dan password boleh berisi spasi; input tetap di-quote otomatis, password tidak disimpan di browser.</p>
         <div className="field-grid">
           <Field label="Jenis jaringan">
             <select value={wifiAuth} onChange={(event) => setWifiAuth(event.target.value as AuthMode)}>
@@ -568,7 +568,7 @@ export function DeviceTools({ onLine, onTopicChange, theme }: DeviceToolsProps) 
               <option value="enterprise">Enterprise (PEAP/MSCHAPv2)</option>
             </select>
           </Field>
-          <Field label="SSID"><input type="text" maxLength={32} autoComplete="off" value={wifiSsid} onChange={(event) => setWifiSsid(event.target.value)} placeholder="SSID tanpa spasi" /></Field>
+          <Field label="SSID"><input type="text" maxLength={32} autoComplete="off" value={wifiSsid} onChange={(event) => setWifiSsid(event.target.value)} placeholder="Nama jaringan Wi-Fi" /></Field>
           {wifiAuth === 'enterprise' ? <>
             <Field label="Username enterprise"><input type="text" maxLength={128} autoComplete="username" value={wifiUsername} onChange={(event) => setWifiUsername(event.target.value)} /></Field>
             <Field label="Identity (opsional)"><input type="text" maxLength={128} autoComplete="off" value={wifiIdentity} onChange={(event) => setWifiIdentity(event.target.value)} /></Field>

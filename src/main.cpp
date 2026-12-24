@@ -10,6 +10,11 @@
 #include "wifi-scan-lifecycle.h"
 #include "serial-commands.h"
 #include "data-transceive.h"
+#if defined(DEVICE_ROLE_SENSOR) && DEVICE_ROLE_SENSOR
+#include "mesh-schedule.h"
+#include "beacon-coalescer.h"
+#include "channel-scan.h"
+#endif
 
 #include <WiFi.h>
 #include <Preferences.h>
@@ -81,8 +86,9 @@ void pollNodeSerial();
 void applyPendingSyncBeacon();
 void onNodeReceive(const esp_now_recv_info_t *, const uint8_t *, int);
 void serviceNodeMesh();
-bool publishSample();
+void serviceSampleBatch();
 void queueUnsentSample(const TelemetryPacket &packet);
+void startSampleBatch(const TelemetryPacket &reading);
 #endif
 #if defined(DEVICE_ROLE_GATEWAY) && DEVICE_ROLE_GATEWAY
 bool sendSyncBeacon(bool windowOpen);
@@ -192,6 +198,7 @@ bool nodeRadioReady = false;
 uint8_t nodeRadioChannel = 0;
 RTC_DATA_ATTR uint8_t channelScanCandidate = 1;
 uint32_t lastChannelScanMs = 0;
+RTC_DATA_ATTR ChannelScanState channelScanState{};
 uint32_t nodeNextSlotAt = 0;
 uint32_t nodeTransmitAt = 0;
 uint32_t nodeWakeStartedMs = 0;
@@ -205,11 +212,26 @@ struct AckReceipt { uint32_t sequence; };
 AckReceipt receivedAcks[UNSENT_SAMPLE_CAPACITY * 2]{};
 volatile uint8_t receivedAckHead = 0, receivedAckTail = 0;
 portMUX_TYPE receivedAckMux = portMUX_INITIALIZER_UNLOCKED;
+TelemetryPacket sampleBatch[UNSENT_SAMPLE_CAPACITY + 1]{};
+bool sampleBatchAcked[UNSENT_SAMPLE_CAPACITY + 1]{};
+uint8_t sampleBatchCount = 0;
+uint8_t sampleBatchIndex = 0;
+bool sampleBatchActive = false;
+bool sampleTxPending = false;
+bool sampleBatchWaitingAcks = false;
+bool sensorCollectionPending = false;
+uint32_t sampleTxStartedAt = 0;
+uint32_t sampleBatchDeadline = 0;
+uint32_t sampleBatchNextSendAt = 0;
+RTC_DATA_ATTR uint32_t rtcFallbackRemainingMs = 0;
 RTC_DATA_ATTR bool channelSwitchPending = false;
 RTC_DATA_ATTR uint8_t channelSwitchTarget = 0;
 uint32_t channelSwitchAt = 0;
 RTC_DATA_ATTR uint32_t channelSwitchLastBeaconSequence = 0;
 RTC_DATA_ATTR bool channelSwitchHasBeaconSequence = false;
+RTC_DATA_ATTR uint32_t lastSyncBeaconSequence = 0;
+uint32_t lastSyncBeaconAt = 0;
+bool syncBeaconSeenSinceWake = false;
 String nodeSerialCommand;
 #endif
 
@@ -545,10 +567,11 @@ void pollTimeSync() {
 void onRelayReceive(const esp_now_recv_info_t *, const uint8_t *data, int len);
 void onRelayBeacon(const uint8_t *data);
 void onRelayAck(const AckPacket *ack);
-void relayQueuedAcks();
-void relayQueuedPackets();
-void relayQueuedBeacons();
+void serviceRelayQueues();
+bool relayHasPendingWork();
 #endif
+
+uint32_t ackDeadline();
 
 void clearReceivedAcks() {
   portENTER_CRITICAL(&receivedAckMux);
@@ -556,12 +579,18 @@ void clearReceivedAcks() {
   portEXIT_CRITICAL(&receivedAckMux);
 }
 
-bool wasSampleAcked(uint32_t sequence) {
+bool takeSampleAck(uint32_t sequence) {
   bool found = false;
   portENTER_CRITICAL(&receivedAckMux);
-  for (uint8_t i = receivedAckTail; i != receivedAckHead; i = static_cast<uint8_t>((i + 1) % (UNSENT_SAMPLE_CAPACITY * 2))) {
-    if (receivedAcks[i].sequence == sequence) { found = true; break; }
+  for (uint8_t i = receivedAckTail; i != receivedAckHead;
+       i = static_cast<uint8_t>((i + 1) % (UNSENT_SAMPLE_CAPACITY * 2))) {
+    if (receivedAcks[i].sequence == sequence) {
+      receivedAcks[i].sequence = 0;
+      found = true;
+    }
   }
+  while (receivedAckTail != receivedAckHead && receivedAcks[receivedAckTail].sequence == 0)
+    receivedAckTail = static_cast<uint8_t>((receivedAckTail + 1) % (UNSENT_SAMPLE_CAPACITY * 2));
   portEXIT_CRITICAL(&receivedAckMux);
   return found;
 }
@@ -586,8 +615,7 @@ void onNodeReceive(const esp_now_recv_info_t *info, const uint8_t *data, int len
   if (isValidSyncBeacon(data, static_cast<size_t>(len))) {
     const auto *beacon = reinterpret_cast<const SyncBeacon *>(data);
     portENTER_CRITICAL(&syncBeaconMux);
-    pendingSyncBeacon = *beacon;
-    hasPendingSyncBeacon = true;
+    coalesceNewestBeacon(pendingSyncBeacon, hasPendingSyncBeacon, *beacon);
     portEXIT_CRITICAL(&syncBeaconMux);
     blinkStatusLed(1);
 #if defined(DEVICE_ROLE_RELAY) && DEVICE_ROLE_RELAY && ESPNOW_ENABLE_RELAY
@@ -607,6 +635,19 @@ void applyPendingSyncBeacon() {
   if (hasPendingSyncBeacon) { beacon = pendingSyncBeacon; hasPendingSyncBeacon = false; pending = true; }
   portEXIT_CRITICAL(&syncBeaconMux);
   if (!pending) return;
+  const uint32_t now = millis();
+  if (lastSyncBeaconSequence != 0 &&
+      !isNewerBeaconSequence(beacon.sequence, lastSyncBeaconSequence)) {
+    // A gateway reboot restarts its sequence at 1. Accept it once the beacon
+    // stream has been quiet for a few intervals, but still drop fast duplicates.
+    const bool quiet = lastSyncBeaconAt == 0 ||
+        static_cast<uint32_t>(now - lastSyncBeaconAt) >= runtimeBeaconIntervalMs * 3UL;
+    if (beacon.sequence == lastSyncBeaconSequence || !quiet) return;
+  }
+  lastSyncBeaconSequence = beacon.sequence;
+  lastSyncBeaconAt = now;
+  syncBeaconSeenSinceWake = true;
+  recordBeaconFound(channelScanState);
   if (beacon.channel != nodeRadioChannel) {
     if (esp_wifi_set_channel(beacon.channel, WIFI_SECOND_CHAN_NONE) != ESP_OK) return;
     if (esp_now_is_peer_exist(BROADCAST_MAC)) esp_now_del_peer(BROADCAST_MAC);
@@ -644,10 +685,10 @@ void applyPendingSyncBeacon() {
   runtimeActiveWindowMs = beacon.active_window_ms;
   const bool wasWindowOpen = nodeWindowOpen;
   nodeWindowOpen = beacon.window_open != 0;
-  const uint32_t now = millis();
   if (nodeWindowOpen && !wasWindowOpen) {
     nodeSentThisWindow = false;
     nodeWindowStartedAt = now;
+    missedSyncCount = 0;
     nodeWindowEndsAt = now + beacon.window_remaining_ms;
     nodeTransmitAt = now + nodeInitialJitterMs + static_cast<uint32_t>(random(5, 25));
   } else if (nodeWindowOpen) {
@@ -677,6 +718,40 @@ void applyPendingSyncBeacon() {
   if (nodeConsoleEnabled) Serial.printf("[mesh] sync seq=%lu channel=%u window=%s next=%lums\n",
       static_cast<unsigned long>(beacon.sequence), beacon.channel,
       nodeWindowOpen ? "open" : "closed", static_cast<unsigned long>(beacon.remaining_sleep_ms));
+}
+
+bool beginSensorCollection() {
+  if (sensorCollectionPending || !beginTelemetryCollection()) return false;
+  sensorCollectionPending = true;
+  return true;
+}
+
+void serviceSensorCollection(uint32_t now) {
+  if (!sensorCollectionPending) {
+    if (nodeSynced && nodeWindowOpen && !nodeSentThisWindow && !sampleBatchActive &&
+        !sampleTxPending && static_cast<int32_t>(now - nodeTransmitAt) >= 0 &&
+        static_cast<int32_t>(now - nodeWindowEndsAt) < 0) {
+      if (beginSensorCollection()) nodeSentThisWindow = true;
+    } else if (!nodeSynced && nodeRadioReady && !channelScanState.scanning &&
+               !channelScanState.exhausted && !sampleBatchActive && !sampleTxPending &&
+               static_cast<int32_t>(now - nodeFallbackTransmitAt) >= 0) {
+      if (beginSensorCollection()) {
+        nodeFallbackTransmitAt = now + runtimeSensorIntervalMs;
+        rtcFallbackRemainingMs = runtimeSensorIntervalMs;
+      }
+    }
+    return;
+  }
+  if (!serviceTelemetryCollection()) return;
+  const TelemetryPacket reading = takeTelemetryCollection();
+  sensorCollectionPending = false;
+  if (nodeSynced && nodeWindowOpen) nodeSentThisWindow = true;
+  if (nodeRadioReady &&
+      (!nodeSynced || !nodeWindowOpen || static_cast<int32_t>(nodeWindowEndsAt - millis()) > 100)) {
+    startSampleBatch(reading);
+  } else {
+    queueUnsentSample(reading);
+  }
 }
 
 void serviceNodeMesh() {
@@ -710,6 +785,7 @@ void serviceNodeMesh() {
     nodeSynced = false;
     nodeWindowOpen = false;
     nodeSentThisWindow = false;
+    channelScanState.scanning = false;
     nodeWakeStartedMs = now;
     channelSwitchPending = false;
     if (initMeshRadio(nodeRadioChannel)) {
@@ -720,68 +796,63 @@ void serviceNodeMesh() {
     if (nodeConsoleEnabled)
       Serial.printf("[mesh] switched to announced channel %u\n", nodeRadioChannel);
   }
-  if (!nodeSynced && nodeRadioReady && static_cast<uint32_t>(now - nodeWakeStartedMs) >= runtimeActiveWindowMs) {
-    if (nodeConsoleEnabled) {
-      nodeWakeStartedMs = now;
-      nodeRadioChannel = static_cast<uint8_t>((nodeRadioChannel % 13) + 1);
-      channelScanCandidate = nodeRadioChannel;
-      if (nodeRadioReady) esp_now_deinit();
-      nodeRadioReady = false;
-      if (initMeshRadio(nodeRadioChannel)) {
-        nodeRadioReady = true;
-        esp_now_register_send_cb(onMeshSend);
-        esp_now_register_recv_cb(onNodeReceive);
-      }
-      return;
-    }
-    if (nodeRadioReady) {
-      esp_now_deinit();
-      nodeRadioReady = false;
-    }
-    nodeRadioChannel = static_cast<uint8_t>((nodeRadioChannel % 13) + 1);
-    channelScanCandidate = nodeRadioChannel;
-    if (initMeshRadio(nodeRadioChannel)) {
-      nodeRadioReady = true;
-      esp_now_register_send_cb(onMeshSend);
-      esp_now_register_recv_cb(onNodeReceive);
-    }
-    nodeWakeStartedMs = now;
-    nodeSynced = false;
-    nodeWindowOpen = false;
-    nodeSentThisWindow = false;
-    if (missedSyncCount < UINT16_MAX) ++missedSyncCount;
-  }
 
-  if (nodeSynced && nodeWindowOpen && !nodeSentThisWindow &&
-      static_cast<int32_t>(now - nodeTransmitAt) >= 0 &&
-      static_cast<int32_t>(now - nodeWindowEndsAt) < 0) {
-    if (publishSample()) nodeSentThisWindow = true;
-    else nodeTransmitAt = millis() + 250UL;
-  }
-  if (nodeSynced && nodeWindowOpen && !nodeSentThisWindow &&
-      static_cast<int32_t>(now - nodeWindowEndsAt) >= 0) {
-    if (unsentSampleCount < UNSENT_SAMPLE_CAPACITY) queueUnsentSample(collectTelemetry());
-    nodeSentThisWindow = true;
-  }
-  // No beacon yet: still take a reading instead of staying silent.
-  if (!nodeSynced && nodeRadioReady && static_cast<int32_t>(now - nodeFallbackTransmitAt) >= 0) {
-    publishSample();
-    nodeFallbackTransmitAt = millis() + runtimeSensorIntervalMs;
-  }
+  serviceSampleBatch();
+  serviceSensorCollection(now);
   if (nodeSynced && nodeWindowOpen && static_cast<int32_t>(now - nodeWindowEndsAt) >= 0) {
     nodeWindowOpen = false;
+    syncBeaconSeenSinceWake = false;
+    nodeWakeStartedMs = now;
+  }
+  if (nodeSynced && !nodeWindowOpen &&
+      (!syncBeaconSeenSinceWake ||
+       (lastSyncBeaconAt != 0 &&
+        static_cast<uint32_t>(now - lastSyncBeaconAt) >= runtimeBeaconIntervalMs * 4UL))) {
+    nodeSynced = false;
+    rtcNodeSynced = false;
+    nodeFallbackTransmitAt = now;
+    rtcFallbackRemainingMs = 0;
+    if (missedSyncCount < UINT16_MAX) ++missedSyncCount;
+  }
+  if (!nodeSynced && nodeRadioReady && !channelScanState.exhausted &&
+      !sensorCollectionPending && !sampleBatchActive && !sampleTxPending &&
+      static_cast<uint32_t>(now - nodeWakeStartedMs) >= runtimeActiveWindowMs) {
+    nodeWakeStartedMs = now;
+    if (recordMissedWindow(channelScanState, 10)) {
+      channelScanState.scanning = true;
+      uint8_t nextChannel = 0;
+      if (advanceChannelScan(channelScanState, nodeRadioChannel, 13, nextChannel)) {
+        channelScanState.scanning = false;
+        nodeRadioChannel = nextChannel;
+        channelScanCandidate = nextChannel;
+        esp_now_deinit();
+        nodeRadioReady = initMeshRadio(nodeRadioChannel);
+        if (nodeRadioReady) {
+          esp_now_register_send_cb(onMeshSend);
+          esp_now_register_recv_cb(onNodeReceive);
+        }
+        syncBeaconSeenSinceWake = false;
+        nodeFallbackTransmitAt = now;
+        if (nodeConsoleEnabled) Serial.printf("[mesh] ten missed windows; scanning channel=%u\n", nextChannel);
+        return;
+      }
+      nodeFallbackTransmitAt = now;
+      channelScanState.exhausted = true;
+      nodeWakeStartedMs = now - (runtimeActiveWindowMs + 1500UL);
+    }
   }
 
 #if NODE_DEEP_SLEEP
   const uint32_t awakeLimit = runtimeActiveWindowMs + 1500UL;
   if (nodeConsoleEnabled) return;
   if (nodeSynced && !nodeWindowOpen && !channelSwitchPending &&
+      !sensorCollectionPending && !sampleBatchActive && !sampleTxPending &&
       static_cast<int32_t>(nodeNextSlotAt - now) > 0) {
     const uint32_t sleepMs = nodeNextSlotAt - now;
     lastSyncSleepMs = sleepMs;
 #if defined(DEVICE_ROLE_RELAY) && DEVICE_ROLE_RELAY && ESPNOW_ENABLE_RELAY
-    // Forward anything still queued before the radio powers down.
-    if (nodeRadioReady) { relayQueuedPackets(); relayQueuedBeacons(); relayQueuedAcks(); }
+    // Let the main loop finish any in-flight relay forward before powering down.
+    if (relayHasPendingWork()) return;
 #endif
     if (nodeRadioReady) { esp_now_deinit(); nodeRadioReady = false; }
     WiFi.mode(WIFI_OFF);
@@ -790,15 +861,26 @@ void serviceNodeMesh() {
     esp_deep_sleep_start();
   }
   if (!nodeSynced && now - nodeWakeStartedMs >= awakeLimit &&
-      (unsentSampleCount == 0 || static_cast<int32_t>(now - nodeFallbackTransmitAt) < 0)) {
+      !sensorCollectionPending && !sampleBatchActive && !sampleTxPending &&
+      (channelScanState.exhausted ||
+       (channelScanState.scanning && !relayHasPendingWork()) ||
+       (unsentSampleCount == 0 || static_cast<int32_t>(now - nodeFallbackTransmitAt) < 0))) {
     if (nodeConsoleEnabled) return;
 #if defined(DEVICE_ROLE_RELAY) && DEVICE_ROLE_RELAY && ESPNOW_ENABLE_RELAY
-    if (nodeRadioReady) { relayQueuedPackets(); relayQueuedBeacons(); relayQueuedAcks(); }
+    if (relayHasPendingWork()) return;
 #endif
     if (nodeRadioReady) { esp_now_deinit(); nodeRadioReady = false; }
     WiFi.mode(WIFI_OFF);
     channelScanCandidate = static_cast<uint8_t>((nodeRadioChannel % 13) + 1);
-    esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(runtimeBeaconIntervalMs) * 1000ULL);
+    uint32_t sleepMs = runtimeBeaconIntervalMs;
+    if (channelScanState.exhausted) sleepMs = channelScanSleepMs(runtimeSensorIntervalMs);
+    uint32_t remainingFallback = 0;
+    if (static_cast<int32_t>(nodeFallbackTransmitAt - now) > 0)
+      remainingFallback = nodeFallbackTransmitAt - now;
+    if (!channelScanState.scanning && remainingFallback > 0 && remainingFallback < sleepMs) sleepMs = remainingFallback;
+    rtcFallbackRemainingMs = (channelScanState.scanning || channelScanState.exhausted) ? 0 :
+        (remainingFallback > sleepMs ? remainingFallback - sleepMs : 0);
+    esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(sleepMs) * 1000ULL);
     esp_deep_sleep_start();
   }
 #endif
@@ -882,39 +964,113 @@ void pollNodeSerial() {
   }
 }
 
-void queueUnsentSample(const TelemetryPacket &packet);
-
-bool transmitPacket(const TelemetryPacket &packet) {
-  if (nodeConsoleEnabled) {
-    Serial.printf("[sensor] id=%s seq=%lu attempt=%u lux=", packet.nodeId,
+void logSensorPacket(const TelemetryPacket &packet) {
+  if (!nodeConsoleEnabled) return;
+  Serial.printf("[sensor] id=%s seq=%lu attempt=%u lux=", packet.nodeId,
                 static_cast<unsigned long>(packet.sequence), packet.attempt);
   if (packet.flags & FLAG_LUX_VALID) Serial.printf("%.2f lx", packet.luxCenti / 100.0f);
-    else Serial.print("invalid");
-    Serial.print(" batteryTemp=");
-    if (packet.flags & FLAG_NTC_VALID) Serial.printf("%.2f C", packet.batteryTempCentiC / 100.0f);
-    else Serial.print("invalid");
-    Serial.print(" panelTemp=");
-    if (packet.flags & FLAG_PANEL_NTC_VALID) Serial.printf("%.2f C", packet.panelTempCentiC / 100.0f);
-    else Serial.print("invalid");
-    Serial.println();
-  }
+  else Serial.print("invalid");
+  Serial.print(" batteryTemp=");
+  if (packet.flags & FLAG_NTC_VALID) Serial.printf("%.2f C", packet.batteryTempCentiC / 100.0f);
+  else Serial.print("invalid");
+  Serial.print(" panelTemp=");
+  if (packet.flags & FLAG_PANEL_NTC_VALID) Serial.printf("%.2f C", packet.panelTempCentiC / 100.0f);
+  else Serial.print("invalid");
+  Serial.println();
+}
 
-  blinkStatusLed(1);
+bool beginSampleTransmit(const TelemetryPacket &packet) {
+  if (!nodeRadioReady || sampleTxPending || meshSendOwner != MeshSendOwner::None) return false;
+  TelemetryPacket sealedPacket = packet;
+  sealTelemetryPacket(sealedPacket);
   sampleSendDone = false;
+  sampleSendStatus = ESP_NOW_SEND_FAIL;
   meshSendOwner = MeshSendOwner::Sensor;
   const esp_err_t result = esp_now_send(BROADCAST_MAC,
-                                        reinterpret_cast<const uint8_t *>(&packet), sizeof(packet));
+      reinterpret_cast<const uint8_t *>(&sealedPacket), sizeof(sealedPacket));
   if (result != ESP_OK) {
     meshSendOwner = MeshSendOwner::None;
-    if (nodeConsoleEnabled) Serial.printf("[sensor] ESP-NOW enqueue error=%d\n", result);
+    if (nodeConsoleEnabled) Serial.printf("[sensor] ESP-NOW enqueue error=%d\n", static_cast<int>(result));
     return false;
   }
-  const uint32_t started = millis();
-  while (!sampleSendDone && millis() - started < SENSOR_TX_TIMEOUT_MS) delay(1);
-  if (!sampleSendDone) meshSendOwner = MeshSendOwner::None;
+  sampleTxPending = true;
+  sampleTxStartedAt = millis();
+  logSensorPacket(packet);
+  return true;
+}
+
+void serviceSampleTransmit() {
+  if (!sampleTxPending) return;
+  if (!sampleSendDone && millis() - sampleTxStartedAt < SENSOR_TX_TIMEOUT_MS) return;
   const bool sent = sampleSendDone && sampleSendStatus == ESP_NOW_SEND_SUCCESS;
-  if (nodeConsoleEnabled) Serial.printf("[sensor] ESP-NOW callback=%s\n", sent ? "success" : "failure/timeout");
-  return sent;
+  sampleTxPending = false;
+  meshSendOwner = MeshSendOwner::None;
+  if (sent && sampleBatchActive) sealTelemetryPacket(sampleBatch[sampleBatchIndex]);
+  if (!sent && nodeConsoleEnabled) Serial.println("[sensor] ESP-NOW callback failed or timed out");
+  if (sampleBatchActive) {
+    if (!sent) {
+      sampleBatchNextSendAt = millis() + 250UL;
+      return;
+    }
+    ++sampleBatchIndex;
+    sampleBatchNextSendAt = millis() + BULK_SEND_GAP_MS;
+  }
+}
+
+void startSampleBatch(const TelemetryPacket &reading) {
+  if (sampleBatchActive) return;
+  clearReceivedAcks();
+  sampleBatchCount = 0;
+  for (uint8_t i = 0; i < unsentSampleCount && sampleBatchCount < UNSENT_SAMPLE_CAPACITY; ++i)
+    sampleBatch[sampleBatchCount++] = unsentSamples[i];
+  unsentSampleCount = 0;
+  sampleBatch[sampleBatchCount++] = reading;
+  memset(sampleBatchAcked, 0, sizeof(sampleBatchAcked));
+  sampleBatchIndex = 0;
+  sampleBatchActive = true;
+  sampleBatchWaitingAcks = false;
+  sampleBatchDeadline = ackDeadline();
+  sampleBatchNextSendAt = millis();
+}
+
+void finishSampleBatch() {
+  for (uint8_t i = 0; i < sampleBatchCount; ++i)
+    if (!sampleBatchAcked[i]) queueUnsentSample(sampleBatch[i]);
+  if (unsentSampleCount && nodeConsoleEnabled)
+    Serial.printf("[sensor] %u sample(s) unacknowledged; queued for retry\n", unsentSampleCount);
+  sampleBatchActive = false;
+  sampleBatchWaitingAcks = false;
+  sampleBatchCount = 0;
+  sampleBatchIndex = 0;
+}
+
+void serviceSampleBatch() {
+  serviceSampleTransmit();
+  if (!sampleBatchActive) return;
+
+  bool allAcked = true;
+  for (uint8_t i = 0; i < sampleBatchCount; ++i) {
+    if (!sampleBatchAcked[i] && takeSampleAck(sampleBatch[i].sequence)) sampleBatchAcked[i] = true;
+    if (!sampleBatchAcked[i]) allAcked = false;
+  }
+  if (sampleBatchIndex >= sampleBatchCount) sampleBatchWaitingAcks = true;
+  if (sampleBatchWaitingAcks &&
+      (allAcked || static_cast<int32_t>(millis() - sampleBatchDeadline) >= 0)) {
+    finishSampleBatch();
+    return;
+  }
+
+  if (sampleBatchWaitingAcks || sampleTxPending ||
+      static_cast<int32_t>(millis() - sampleBatchNextSendAt) < 0) return;
+  if (nodeSynced && nodeWindowOpen && static_cast<int32_t>(nodeWindowEndsAt - millis()) <= 50) {
+    sampleBatchIndex = sampleBatchCount;
+    sampleBatchWaitingAcks = true;
+    return;
+  }
+
+  TelemetryPacket &packet = sampleBatch[sampleBatchIndex];
+  ++packet.attempt;
+  if (!beginSampleTransmit(packet)) sampleBatchNextSendAt = millis() + 250UL;
 }
 
 void queueUnsentSample(const TelemetryPacket &packet) {
@@ -932,50 +1088,11 @@ uint32_t ackDeadline() {
   const uint32_t now = millis();
   if (nodeSynced && nodeWindowOpen) {
     const int32_t remaining = static_cast<int32_t>(nodeWindowEndsAt - now);
-    return remaining > 50 ? nodeWindowEndsAt - 50 : now;
+    if (remaining > 100) return nodeWindowEndsAt - 50;
   }
   return now + ACK_WAIT_MS;
 }
 
-bool publishSample() {
-  // Send the whole backlog plus the new reading in one burst, then wait for
-  // gateway ACKs. Anything not acknowledged stays queued for the next window.
-  TelemetryPacket batch[UNSENT_SAMPLE_CAPACITY + 1];
-  uint8_t count = 0;
-  for (uint8_t i = 0; i < unsentSampleCount; ++i) batch[count++] = unsentSamples[i];
-  const bool hasRoom = unsentSampleCount < UNSENT_SAMPLE_CAPACITY;
-  unsentSampleCount = 0;
-  if (hasRoom) batch[count++] = collectTelemetry();
-
-  clearReceivedAcks();
-  for (uint8_t i = 0; i < count; ++i) {
-    batch[i].attempt = static_cast<uint8_t>(batch[i].attempt + 1);
-    transmitPacket(batch[i]);
-    if (i + 1 < count) delay(BULK_SEND_GAP_MS);
-  }
-
-  const uint32_t deadline = ackDeadline();
-  while (static_cast<int32_t>(deadline - millis()) > 0) {
-    bool allAcked = true;
-    for (uint8_t i = 0; i < count; ++i) {
-      if (!wasSampleAcked(batch[i].sequence)) { allAcked = false; break; }
-    }
-    if (allAcked) break;
-    delay(5);
-  }
-
-  bool allAcked = true;
-  for (uint8_t i = 0; i < count; ++i) {
-    if (!wasSampleAcked(batch[i].sequence)) {
-      queueUnsentSample(batch[i]);
-      allAcked = false;
-    }
-  }
-  if (!allAcked && nodeConsoleEnabled) {
-    Serial.printf("[sensor] %u sample(s) unacknowledged; queued for retry\n", unsentSampleCount);
-  }
-  return allAcked;
-}
 #endif
 
 #if defined(DEVICE_ROLE_RELAY) && DEVICE_ROLE_RELAY
@@ -984,14 +1101,26 @@ RelayItem relayQueue[GATEWAY_QUEUE_SIZE];
 volatile uint8_t relayHead = 0, relayTail = 0;
 portMUX_TYPE relayMux = portMUX_INITIALIZER_UNLOCKED;
 volatile uint32_t relayQueueDropped = 0;
-struct SeenPacket { char nodeId[NODE_ID_MAX_LEN]; uint32_t sequence; uint8_t attempt; };
+struct SeenPacket { char nodeId[NODE_ID_MAX_LEN]; uint32_t sequence; uint8_t attempt; uint32_t checksum; };
 SeenPacket relaySeen[RELAY_DEDUP_SIZE]{};
 uint16_t relaySeenCursor = 0;
-template <typename Frame>
-bool relaySendFrame(const Frame &frame);
 
 uint8_t relayRadioChannel = ESPNOW_CHANNEL;
 bool relayRadioReady = false;
+enum class RelayFrameKind : uint8_t { None, Beacon, Ack, Telemetry };
+struct PendingRelayFrame {
+  uint8_t bytes[sizeof(TelemetryPacket)]{};
+  size_t length = 0;
+  RelayFrameKind kind = RelayFrameKind::None;
+  uint8_t attempts = 0;
+  uint8_t copiesLeft = 1;
+  bool waiting = false;
+  bool anySent = false;
+  bool queuedBeacon = false;
+  uint32_t startedAt = 0;
+  uint32_t retryAt = 0;
+};
+PendingRelayFrame pendingRelayFrame{};
 volatile bool relayChannelSwitchPending = false;
 volatile uint8_t relayChannelSwitchTarget = 0;
 volatile uint32_t relayChannelSwitchAt = 0;
@@ -999,24 +1128,26 @@ volatile uint32_t relayChannelSwitchLastBeaconSequence = 0;
 volatile bool relayChannelSwitchHasBeaconSequence = false;
 
 struct RelayBeaconItem { SyncBeacon beacon; };
-RelayBeaconItem relayBeaconQueue[RELAY_DEDUP_SIZE];
-volatile uint8_t relayBeaconHead = 0, relayBeaconTail = 0;
+RelayBeaconItem pendingRelayBeacon{};
+volatile bool hasPendingRelayBeacon = false;
+uint32_t lastQueuedRelayBeaconSequence = 0;
 portMUX_TYPE relayBeaconMux = portMUX_INITIALIZER_UNLOCKED;
-volatile uint32_t relayBeaconDropped = 0;
+volatile uint32_t relayBeaconCoalesced = 0;
 
 struct RelayAckItem { AckPacket ack; };
 RelayAckItem relayAckQueue[RELAY_DEDUP_SIZE];
 volatile uint8_t relayAckHead = 0, relayAckTail = 0;
 portMUX_TYPE relayAckMux = portMUX_INITIALIZER_UNLOCKED;
 volatile uint32_t relayAckDropped = 0;
-struct SeenAck { char target[NODE_ID_MAX_LEN]; uint32_t sequence; uint8_t attempt; };
+struct SeenAck { char target[NODE_ID_MAX_LEN]; uint32_t sequence; uint8_t attempt; uint32_t checksum; };
 SeenAck relayAckSeen[RELAY_DEDUP_SIZE]{};
 uint16_t relayAckSeenCursor = 0;
 
 bool wasAckForwarded(const AckPacket &ack) {
   for (const auto &seen : relayAckSeen) {
     if (seen.target[0] && strncmp(seen.target, ack.target, NODE_ID_MAX_LEN) == 0 &&
-        seen.sequence == ack.sequence && seen.attempt == ack.attempt) return true;
+        seen.sequence == ack.sequence && seen.attempt == ack.attempt &&
+        seen.checksum == ack.checksum) return true;
   }
   return false;
 }
@@ -1026,7 +1157,9 @@ void markAckForwarded(const AckPacket &ack) {
   strlcpy(slot.target, ack.target, sizeof(slot.target));
   slot.sequence = ack.sequence;
   slot.attempt = ack.attempt;
+  slot.checksum = ack.checksum;
 }
+
 
 void onRelayAck(const AckPacket *ack) {
   if (!ack || ack->ttl == 0) return;
@@ -1044,34 +1177,34 @@ void onRelayAck(const AckPacket *ack) {
   portEXIT_CRITICAL(&relayAckMux);
 }
 
+SeenPacket beaconSeen[RELAY_DEDUP_SIZE]{};
+uint16_t beaconSeenCursor = 0;
+
 bool wasBeaconRelayed(const SyncBeacon &beacon) {
-  static SeenPacket beaconSeen[RELAY_DEDUP_SIZE]{};
-  static uint16_t beaconSeenCursor = 0;
   for (const auto &seen : beaconSeen) {
     if (seen.nodeId[0] && strncmp(seen.nodeId, beacon.fromId, NODE_ID_MAX_LEN) == 0 &&
-        seen.sequence == beacon.sequence) return true;
+        seen.sequence == beacon.sequence && seen.checksum == beacon.checksum) return true;
   }
+  return false;
+}
+
+void markBeaconRelayed(const SyncBeacon &beacon) {
   auto &slot = beaconSeen[beaconSeenCursor++ % RELAY_DEDUP_SIZE];
   strlcpy(slot.nodeId, beacon.fromId, sizeof(slot.nodeId));
   slot.sequence = beacon.sequence;
-  return false;
+  slot.checksum = beacon.checksum;
 }
 
 void onRelayBeacon(const uint8_t *data) {
   const auto *beacon = reinterpret_cast<const SyncBeacon *>(data);
   if (beacon->ttl == 0 || (beacon->flags & FLAG_BEACON_RELAYED) != 0) return;
-  RelayBeaconItem item{};
-  item.beacon = *beacon;
   portENTER_CRITICAL(&relayBeaconMux);
-  const uint8_t next = static_cast<uint8_t>((relayBeaconHead + 1) % RELAY_DEDUP_SIZE);
-  if (next == relayBeaconTail) {
-    ++relayBeaconDropped;
-    portEXIT_CRITICAL(&relayBeaconMux);
-    return;
+  if (coalesceNewestBeacon(pendingRelayBeacon.beacon, hasPendingRelayBeacon, *beacon)) {
+    if (lastQueuedRelayBeaconSequence != 0) ++relayBeaconCoalesced;
+    lastQueuedRelayBeaconSequence = beacon->sequence;
   }
-  relayBeaconQueue[relayBeaconHead] = item;
-  relayBeaconHead = next;
   portEXIT_CRITICAL(&relayBeaconMux);
+#if !(defined(DEVICE_ROLE_SENSOR) && DEVICE_ROLE_SENSOR)
   // Schedule channel switch from beacon — relay ikut channel switch tanpa restart
   // Mirip gateway/node: hanya tetapkan target, switch dilakukan oleh fungsi rutin
   portENTER_CRITICAL(&relayMux);
@@ -1093,8 +1226,10 @@ void onRelayBeacon(const uint8_t *data) {
     }
   }
   portEXIT_CRITICAL(&relayMux);
+#endif
 }
 
+#if !(defined(DEVICE_ROLE_SENSOR) && DEVICE_ROLE_SENSOR)
 void applyRelayChannelSwitch() {
   bool doSwitch = false;
   uint8_t targetChannel = 0;
@@ -1125,61 +1260,13 @@ void applyRelayChannelSwitch() {
     }
   }
 }
-
-void relayQueuedAcks() {
-  applyRelayChannelSwitch();
-  while (true) {
-    RelayAckItem item{};
-    bool found = false;
-    portENTER_CRITICAL(&relayAckMux);
-    if (relayAckTail != relayAckHead) {
-      item = relayAckQueue[relayAckTail];
-      relayAckTail = static_cast<uint8_t>((relayAckTail + 1) % RELAY_DEDUP_SIZE);
-      found = true;
-    }
-    portEXIT_CRITICAL(&relayAckMux);
-    if (!found) break;
-    AckPacket ack = item.ack;
-    if (strncmp(ack.fromId, deviceId().c_str(), NODE_ID_MAX_LEN) == 0 ||
-        wasAckForwarded(ack)) continue;
-    delay(random(0, RELAY_JITTER_MS));
-    --ack.ttl;
-    ack.flags |= FLAG_ACK_RELAYED;
-    if (relaySendFrame(ack)) markAckForwarded(ack);
-  }
-}
-
-void relayQueuedBeacons() {
-  applyRelayChannelSwitch();
-  while (true) {
-    RelayBeaconItem item{};
-    bool found = false;
-    portENTER_CRITICAL(&relayBeaconMux);
-    if (relayBeaconTail != relayBeaconHead) {
-      item = relayBeaconQueue[relayBeaconTail];
-      relayBeaconTail = static_cast<uint8_t>((relayBeaconTail + 1) % RELAY_DEDUP_SIZE);
-      found = true;
-    }
-    portEXIT_CRITICAL(&relayBeaconMux);
-    if (!found) break;
-    auto &beacon = item.beacon;
-    if (strncmp(beacon.fromId, deviceId().c_str(), NODE_ID_MAX_LEN) == 0 ||
-        wasBeaconRelayed(beacon)) continue;
-    delay(random(0, RELAY_JITTER_MS));
-    blinkStatusLed(1);
-    --beacon.ttl;
-    beacon.flags |= FLAG_BEACON_RELAYED;
-    const bool sent = relaySendFrame(beacon);
-    Serial.printf("[relay] %s beacon from=%s seq=%lu ttl=%u\n",
-                  sent ? "forwarded" : "send error", beacon.fromId,
-                  static_cast<unsigned long>(beacon.sequence), beacon.ttl);
-  }
-}
+#endif
 
 bool hasRelayed(const TelemetryPacket &packet) {
   for (const auto &seen : relaySeen) {
     if (seen.nodeId[0] && strncmp(seen.nodeId, packet.nodeId, NODE_ID_MAX_LEN) == 0 &&
-        seen.sequence == packet.sequence && seen.attempt == packet.attempt) return true;
+        seen.sequence == packet.sequence && seen.attempt == packet.attempt &&
+        seen.checksum == packet.checksum) return true;
   }
   return false;
 }
@@ -1189,24 +1276,130 @@ void markRelayed(const TelemetryPacket &packet) {
   strlcpy(slot.nodeId, packet.nodeId, sizeof(slot.nodeId));
   slot.sequence = packet.sequence;
   slot.attempt = packet.attempt;
+  slot.checksum = packet.checksum;
 }
 
-template <typename Frame>
-bool relaySendFrame(const Frame &frame) {
-  for (uint8_t attempt = 0; attempt < RELAY_SEND_ATTEMPTS; ++attempt) {
-    relaySendDone = false;
-    meshSendOwner = MeshSendOwner::Relay;
-    const esp_err_t result = esp_now_send(BROADCAST_MAC,
-                                          reinterpret_cast<const uint8_t *>(&frame), sizeof(frame));
-    if (result == ESP_OK) {
-      const uint32_t started = millis();
-      while (!relaySendDone && millis() - started < RELAY_SEND_TIMEOUT_MS) delay(1);
-      if (relaySendDone && relaySendStatus == ESP_NOW_SEND_SUCCESS) return true;
+bool relayRadioAvailable() {
+#if defined(DEVICE_ROLE_SENSOR) && DEVICE_ROLE_SENSOR
+  return nodeRadioReady;
+#else
+  return relayRadioReady;
+#endif
+}
+
+void finishRelayFrame(bool sent) {
+  PendingRelayFrame &frame = pendingRelayFrame;
+  switch (frame.kind) {
+    case RelayFrameKind::Telemetry: {
+      TelemetryPacket packet{};
+      memcpy(&packet, frame.bytes, sizeof(packet));
+      if (sent) markRelayed(packet);
+      Serial.printf("[relay] %s node=%s seq=%lu hop=%u ttl=%u copies=%u retries=%u\n",
+                    sent ? "forwarded" : "send error", packet.nodeId,
+                    static_cast<unsigned long>(packet.sequence), packet.hop, packet.ttl,
+                    static_cast<unsigned>(RELAY_FORWARD_REPEATS),
+                    static_cast<unsigned>(RELAY_SEND_ATTEMPTS));
+      break;
     }
-    meshSendOwner = MeshSendOwner::None;
-    if (attempt + 1 < RELAY_SEND_ATTEMPTS) delay(RELAY_RETRY_BACKOFF_MS * (attempt + 1));
+    case RelayFrameKind::Beacon: {
+      SyncBeacon beacon{};
+      memcpy(&beacon, frame.bytes, sizeof(beacon));
+      if (sent) markBeaconRelayed(beacon);
+      static uint32_t lastBeaconLogMs = 0;
+      if (!sent || millis() - lastBeaconLogMs >= 5000) {
+        lastBeaconLogMs = millis();
+        Serial.printf("[relay] %s beacon from=%s seq=%lu ttl=%u coalesced=%lu\n",
+                      sent ? "forwarded" : "send error", beacon.fromId,
+                      static_cast<unsigned long>(beacon.sequence), beacon.ttl,
+                      static_cast<unsigned long>(relayBeaconCoalesced));
+      }
+      break;
+    }
+    case RelayFrameKind::Ack: {
+      AckPacket ack{};
+      memcpy(&ack, frame.bytes, sizeof(ack));
+      if (sent) markAckForwarded(ack);
+      break;
+    }
+    case RelayFrameKind::None:
+      break;
   }
-  return false;
+  frame.kind = RelayFrameKind::None;
+  frame.length = 0;
+  frame.attempts = 0;
+  frame.copiesLeft = 1;
+  frame.waiting = false;
+  frame.anySent = false;
+  frame.queuedBeacon = false;
+}
+
+bool queueRelayFrame(const void *data, size_t length, RelayFrameKind kind) {
+  if (pendingRelayFrame.kind != RelayFrameKind::None || length > sizeof(pendingRelayFrame.bytes)) return false;
+  memcpy(pendingRelayFrame.bytes, data, length);
+  pendingRelayFrame.length = length;
+  pendingRelayFrame.kind = kind;
+  pendingRelayFrame.attempts = 0;
+  pendingRelayFrame.copiesLeft = kind == RelayFrameKind::Telemetry ? RELAY_FORWARD_REPEATS : 1;
+  pendingRelayFrame.waiting = false;
+  pendingRelayFrame.anySent = false;
+  pendingRelayFrame.queuedBeacon = kind == RelayFrameKind::Beacon;
+  const uint32_t now = millis();
+  pendingRelayFrame.retryAt = kind == RelayFrameKind::Beacon ? now : now + random(0, RELAY_JITTER_MS);
+  return true;
+}
+
+void finishRelayAttempt(bool sent) {
+  PendingRelayFrame &frame = pendingRelayFrame;
+  const uint32_t now = millis();
+  if (sent) {
+    frame.anySent = true;
+    frame.attempts = 0;
+    if (--frame.copiesLeft == 0) {
+      finishRelayFrame(true);
+      return;
+    }
+    frame.retryAt = now + RELAY_FORWARD_GAP_MS;
+    return;
+  }
+  if (frame.attempts < RELAY_SEND_ATTEMPTS) {
+    frame.retryAt = now + RELAY_RETRY_BACKOFF_MS * frame.attempts;
+    return;
+  }
+  if (frame.copiesLeft > 1) {
+    --frame.copiesLeft;
+    frame.attempts = 0;
+    frame.retryAt = now + RELAY_FORWARD_GAP_MS;
+    return;
+  }
+  finishRelayFrame(frame.anySent);
+}
+
+void serviceRelaySend() {
+  PendingRelayFrame &frame = pendingRelayFrame;
+  if (frame.kind == RelayFrameKind::None) return;
+  const uint32_t now = millis();
+  if (frame.waiting) {
+    if (!relaySendDone && millis() - frame.startedAt < RELAY_SEND_TIMEOUT_MS) return;
+    const bool sent = relaySendDone && relaySendStatus == ESP_NOW_SEND_SUCCESS;
+    frame.waiting = false;
+    if (meshSendOwner == MeshSendOwner::Relay) meshSendOwner = MeshSendOwner::None;
+    finishRelayAttempt(sent);
+    return;
+  }
+  if (static_cast<int32_t>(now - frame.retryAt) < 0) return;
+  if (meshSendOwner != MeshSendOwner::None || !relayRadioAvailable()) return;
+  relaySendDone = false;
+  relaySendStatus = ESP_NOW_SEND_FAIL;
+  meshSendOwner = MeshSendOwner::Relay;
+  const esp_err_t result = esp_now_send(BROADCAST_MAC, frame.bytes, frame.length);
+  frame.startedAt = now;
+  ++frame.attempts;
+  if (result != ESP_OK) {
+    meshSendOwner = MeshSendOwner::None;
+    finishRelayAttempt(false);
+    return;
+  }
+  frame.waiting = true;
 }
 
 void onRelayReceive(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
@@ -1238,40 +1431,90 @@ void onRelayReceive(const esp_now_recv_info_t *info, const uint8_t *data, int le
   portEXIT_CRITICAL(&relayMux);
 }
 
-void relayQueuedPackets() {
-  while (true) {
-    RelayItem item{};
-    bool found = false;
-    portENTER_CRITICAL(&relayMux);
-    if (relayTail != relayHead) {
-      item = relayQueue[relayTail];
-      relayTail = static_cast<uint8_t>((relayTail + 1) % GATEWAY_QUEUE_SIZE);
-      found = true;
-    }
-    portEXIT_CRITICAL(&relayMux);
-    if (!found) break;
-    auto &packet = item.packet;
-    if (strncmp(packet.nodeId, deviceId().c_str(), NODE_ID_MAX_LEN) == 0 ||
-        packet.ttl == 0 || packet.hop >= ESPNOW_TTL || hasRelayed(packet)) continue;
-    delay(random(0, RELAY_JITTER_MS));
-    blinkStatusLed(1);
-    --packet.ttl;
-    ++packet.hop;
-    packet.flags |= FLAG_RELAYED;
-    const String relayId = deviceId();
-    strlcpy(packet.from, relayId.c_str(), sizeof(packet.from));
-    bool forwarded = false;
-    for (uint8_t copy = 0; copy < RELAY_FORWARD_REPEATS; ++copy) {
-      if (copy) delay(RELAY_FORWARD_GAP_MS);
-      if (relaySendFrame(packet)) forwarded = true;
-    }
-    if (forwarded) markRelayed(packet);
-    Serial.printf("[relay] %s node=%s seq=%lu hop=%u ttl=%u copies=%u retries=%u\n",
-                  forwarded ? "forwarded" : "send error", packet.nodeId,
-                  static_cast<unsigned long>(packet.sequence), packet.hop, packet.ttl,
-                  static_cast<unsigned>(RELAY_FORWARD_REPEATS),
-                  static_cast<unsigned>(RELAY_SEND_ATTEMPTS));
+void serviceRelayQueues() {
+#if !(defined(DEVICE_ROLE_SENSOR) && DEVICE_ROLE_SENSOR)
+  applyRelayChannelSwitch();
+#endif
+  serviceRelaySend();
+  if (pendingRelayFrame.kind != RelayFrameKind::None || !relayRadioAvailable()) return;
+
+  RelayAckItem ackItem{};
+  bool foundAck = false;
+  portENTER_CRITICAL(&relayAckMux);
+  if (relayAckTail != relayAckHead) {
+    ackItem = relayAckQueue[relayAckTail];
+    relayAckTail = static_cast<uint8_t>((relayAckTail + 1) % RELAY_DEDUP_SIZE);
+    foundAck = true;
   }
+  portEXIT_CRITICAL(&relayAckMux);
+  if (foundAck) {
+    AckPacket ack = ackItem.ack;
+    if (ack.ttl && strncmp(ack.fromId, deviceId().c_str(), NODE_ID_MAX_LEN) != 0 &&
+        !wasAckForwarded(ack)) {
+      --ack.ttl;
+      ack.flags |= FLAG_ACK_RELAYED;
+      sealAckPacket(ack);
+      if (queueRelayFrame(&ack, sizeof(ack), RelayFrameKind::Ack)) return;
+    }
+  }
+
+  RelayBeaconItem beaconItem{};
+  bool foundBeacon = false;
+  portENTER_CRITICAL(&relayBeaconMux);
+  if (hasPendingRelayBeacon) {
+    beaconItem = pendingRelayBeacon;
+    hasPendingRelayBeacon = false;
+    foundBeacon = true;
+  }
+  portEXIT_CRITICAL(&relayBeaconMux);
+  if (foundBeacon) {
+    SyncBeacon beacon = beaconItem.beacon;
+    if (beacon.ttl && strncmp(beacon.fromId, deviceId().c_str(), NODE_ID_MAX_LEN) != 0 &&
+        !wasBeaconRelayed(beacon)) {
+      --beacon.ttl;
+      beacon.flags |= FLAG_BEACON_RELAYED;
+      sealSyncBeacon(beacon);
+      if (queueRelayFrame(&beacon, sizeof(beacon), RelayFrameKind::Beacon)) return;
+    }
+  }
+
+  RelayItem item{};
+  bool foundPacket = false;
+  portENTER_CRITICAL(&relayMux);
+  if (relayTail != relayHead) {
+    item = relayQueue[relayTail];
+    relayTail = static_cast<uint8_t>((relayTail + 1) % GATEWAY_QUEUE_SIZE);
+    foundPacket = true;
+  }
+  portEXIT_CRITICAL(&relayMux);
+  if (!foundPacket) return;
+  TelemetryPacket packet = item.packet;
+  if (!packet.ttl || packet.hop >= ESPNOW_TTL ||
+      strncmp(packet.nodeId, deviceId().c_str(), NODE_ID_MAX_LEN) == 0 || hasRelayed(packet)) return;
+  blinkStatusLed(1);
+  --packet.ttl;
+  ++packet.hop;
+  packet.flags |= FLAG_RELAYED;
+  const String relayId = deviceId();
+  strlcpy(packet.from, relayId.c_str(), sizeof(packet.from));
+  sealTelemetryPacket(packet);
+  queueRelayFrame(&packet, sizeof(packet), RelayFrameKind::Telemetry);
+}
+
+bool relayHasPendingWork() {
+  if (pendingRelayFrame.kind != RelayFrameKind::None && !pendingRelayFrame.queuedBeacon) return true;
+  if (!relayRadioAvailable()) return false;
+  bool queued = false;
+  portENTER_CRITICAL(&relayMux);
+  queued = relayTail != relayHead;
+  portEXIT_CRITICAL(&relayMux);
+  portENTER_CRITICAL(&relayAckMux);
+  queued = queued || relayAckTail != relayAckHead;
+  portEXIT_CRITICAL(&relayAckMux);
+  portENTER_CRITICAL(&relayBeaconMux);
+  queued = queued || hasPendingRelayBeacon;
+  portEXIT_CRITICAL(&relayBeaconMux);
+  return queued;
 }
 #endif
 
@@ -1297,7 +1540,7 @@ volatile uint32_t queueDropped = 0, invalidPackets = 0, gatewayRxCount = 0;
 char gatewayLastNode[NODE_ID_MAX_LEN] = "-";
 float gatewayLastLux = NAN;
 bool gatewayLastLuxValid = false;
-struct SeenPacket { char nodeId[NODE_ID_MAX_LEN]; uint32_t sequence; };
+struct SeenPacket { char nodeId[NODE_ID_MAX_LEN]; uint32_t sequence; uint32_t checksum; };
 SeenPacket seenPackets[GATEWAY_DEDUP_SIZE]{};
 uint16_t seenCursor = 0;
 
@@ -1389,11 +1632,12 @@ void onGatewayReceive(const esp_now_recv_info_t *info, const uint8_t *data, int 
 bool duplicatePacket(const TelemetryPacket &packet) {
   for (const auto &seen : seenPackets) {
     if (seen.nodeId[0] && strncmp(seen.nodeId, packet.nodeId, NODE_ID_MAX_LEN) == 0 &&
-        seen.sequence == packet.sequence) return true;
+        seen.sequence == packet.sequence && seen.checksum == packet.checksum) return true;
   }
   auto &slot = seenPackets[seenCursor++ % GATEWAY_DEDUP_SIZE];
   strlcpy(slot.nodeId, packet.nodeId, sizeof(slot.nodeId));
   slot.sequence = packet.sequence;
+  slot.checksum = packet.checksum;
   return false;
 }
 
@@ -1421,6 +1665,7 @@ bool sendSyncBeacon(bool windowOpen) {
   const String gatewayId = deviceId();
   strlcpy(beacon.fromId, gatewayId.c_str(), sizeof(beacon.fromId));
   beacon.ttl = ESPNOW_TTL;
+  sealSyncBeacon(beacon);
   const esp_err_t result = esp_now_send(BROADCAST_MAC,
       reinterpret_cast<const uint8_t *>(&beacon), sizeof(beacon));
   if (result == ESP_OK) blinkStatusLed(1);
@@ -1438,6 +1683,7 @@ void sendAck(const TelemetryPacket &packet) {
   const String gatewayId = deviceId();
   strlcpy(ack.fromId, gatewayId.c_str(), sizeof(ack.fromId));
   ack.ttl = ESPNOW_TTL;
+  sealAckPacket(ack);
   esp_now_send(BROADCAST_MAC, reinterpret_cast<const uint8_t *>(&ack), sizeof(ack));
 }
 
@@ -1563,6 +1809,27 @@ void setup() {
   nodeWindowOpen = nodeSynced;
   nodeSentThisWindow = false;
   nodeWakeStartedMs = millis();
+  syncBeaconSeenSinceWake = false;
+  nodeFallbackTransmitAt = nodeWakeStartedMs +
+      (wakeCause == ESP_SLEEP_WAKEUP_TIMER ? rtcFallbackRemainingMs : 0);
+  if (wakeCause == ESP_SLEEP_WAKEUP_TIMER && channelScanState.exhausted) {
+    channelScanState.visitedChannels = 0;
+    channelScanState.missedWindowsOnChannel = 0;
+    channelScanState.scanning = true;
+    channelScanState.exhausted = false;
+  } else if (missedSyncCount >= 10 && !channelScanState.scanning && !channelScanState.exhausted) {
+    channelScanState.scanning = true;
+    channelScanState.exhausted = false;
+    missedSyncCount = 0;
+  }
+  if (channelScanState.scanning) {
+    uint8_t nextChannel = 0;
+    if (advanceChannelScan(channelScanState, nodeRadioChannel, 13, nextChannel)) {
+      nodeRadioChannel = nextChannel;
+      channelScanCandidate = nextChannel;
+    }
+  }
+  if (wakeCause != ESP_SLEEP_WAKEUP_TIMER) rtcFallbackRemainingMs = 0;
   if (nodeSynced) {
     nodeWindowStartedAt = nodeWakeStartedMs;
     nodeWindowEndsAt = nodeWakeStartedMs + runtimeActiveWindowMs;
@@ -1677,12 +1944,10 @@ void loop() {
 #if defined(DEVICE_ROLE_RELAY) && DEVICE_ROLE_RELAY && ESPNOW_ENABLE_RELAY
   // Relaying must not depend on a gateway sync beacon: an unsynchronized relay
   // still forwards queued telemetry/beacons while its radio is awake.
-  relayQueuedPackets();
-  relayQueuedBeacons();
-  relayQueuedAcks();
+  serviceRelayQueues();
 #endif
 #if (defined(DEVICE_ROLE_SENSOR) && DEVICE_ROLE_SENSOR) || (defined(DEVICE_ROLE_RELAY) && DEVICE_ROLE_RELAY)
-  delay(5);
+  delay(1);
 #endif
 #if defined(DEVICE_ROLE_GATEWAY) && DEVICE_ROLE_GATEWAY
   pollSerialCommands();
