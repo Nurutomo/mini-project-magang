@@ -22,7 +22,7 @@ import { useTelemetry } from './hooks/useTelemetry';
 import { formatClock } from './lib/format';
 import { loadPreferences, preferredTheme, savePreferences, saveTheme, type ThemeName } from './lib/preferences';
 import { parseGatewayLine, parseMqttMessage } from './lib/telemetry';
-import { cleanTopicPrefix } from './lib/validation';
+import { cleanTopicPrefix, mqttProviderPreset, type MqttProviderPresetId } from './lib/validation';
 
 export default function App() {
   const [initialPrefs] = useState(() => loadPreferences());
@@ -92,6 +92,12 @@ export default function App() {
       setBrokerUsername('');
       setBrokerPassword('');
     }
+  };
+
+  const chooseBrokerPreset = (presetId: MqttProviderPresetId) => {
+    const preset = mqttProviderPreset(presetId);
+    setBroker(preset.url);
+    setBrokerCredentialsNotice('');
   };
 
   const saveBroker = () => {
@@ -251,6 +257,7 @@ export default function App() {
             prefix={prefix}
             status={mqtt.status}
             onBrokerChange={setBroker}
+            onPresetChange={chooseBrokerPreset}
             onUsernameChange={(value) => { setBrokerUsername(value); setBrokerCredentialsNotice(''); }}
             onPasswordChange={(value) => { setBrokerPassword(value); setBrokerCredentialsNotice(''); }}
             credentialsNotice={brokerCredentialsNotice}

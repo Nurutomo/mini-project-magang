@@ -114,6 +114,7 @@
 
 html {
   min-width: 320px;
+  font-size: 15px;
   scroll-behavior: smooth;
   scroll-padding-top: 96px;
 }
@@ -128,7 +129,7 @@ body {
   background-attachment: fixed;
   color: var(--ink);
   font-family: var(--font-body);
-  font-size: 15px;
+  font-size: 1rem;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;

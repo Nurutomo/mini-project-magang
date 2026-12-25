@@ -3,6 +3,18 @@ export type ValidationResult = { ok: true } | { ok: false; message: string };
 export const DEFAULT_BROKER_URL = 'wss://broker.emqx.io:8084/mqtt';
 export const DEFAULT_TOPIC_PREFIX = 'unesa/ussc/sensor';
 
+const MQTT_PROVIDER_PRESETS = {
+  emqx: { label: 'EMQX', url: 'wss://broker.emqx.io:8084/mqtt' },
+  mosquitto: { label: 'Mosquitto', url: 'wss://test.mosquitto.org:8081' },
+  hivemq: { label: 'HiveMQ Cloud Public', url: 'wss://broker.hivemq.com:8884/mqtt' },
+} as const;
+
+export type MqttProviderPresetId = keyof typeof MQTT_PROVIDER_PRESETS;
+
+export function mqttProviderPreset(id: MqttProviderPresetId) {
+  return MQTT_PROVIDER_PRESETS[id];
+}
+
 export function validateBrokerCredentials(username: string, password: string): ValidationResult {
   if (Boolean(username) !== Boolean(password)) {
     return { ok: false, message: 'Isi username dan password keduanya, atau kosongkan keduanya.' };

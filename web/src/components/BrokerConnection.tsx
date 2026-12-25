@@ -1,7 +1,7 @@
 import { Link2, Radio } from 'lucide-react';
 import type { FormEvent } from 'react';
 import type { ConnectionStatus } from '../hooks/useMqtt';
-import { buildTopicPreview } from '../lib/validation';
+import { buildTopicPreview, mqttProviderPreset, type MqttProviderPresetId } from '../lib/validation';
 import { StatusMessage } from './ui';
 
 export function BrokerConnection({
@@ -13,6 +13,7 @@ export function BrokerConnection({
   status,
   onBrokerChange,
   onUsernameChange,
+  onPresetChange,
   onPasswordChange,
   onPrefixChange,
   onConnect,
@@ -25,6 +26,7 @@ export function BrokerConnection({
   credentialsNotice: string;
   status: ConnectionStatus;
   onBrokerChange: (value: string) => void;
+  onPresetChange: (preset: MqttProviderPresetId) => void;
   onUsernameChange: (value: string) => void;
   onPasswordChange: (value: string) => void;
   onPrefixChange: (value: string) => void;
@@ -36,6 +38,10 @@ export function BrokerConnection({
     onConnect();
   }
 
+  const selectedPreset = (['emqx', 'mosquitto', 'hivemq'] as const).find(
+    (id) => mqttProviderPreset(id).url === broker,
+  ) ?? 'custom';
+
   return (
     <section className="panel broker-panel" aria-labelledby="broker-heading">
       <div className="section-head">
@@ -46,6 +52,21 @@ export function BrokerConnection({
         <h2 id="broker-heading">Koneksi broker</h2>
         <span className="section-meta">TLS direkomendasikan</span>
       </div>
+
+      <label className="field broker-preset-field">
+        <span>Template broker</span>
+        <select
+          value={selectedPreset}
+          onChange={(event) => {
+            if (event.target.value !== 'custom') onPresetChange(event.target.value as MqttProviderPresetId);
+          }}
+        >
+          <option value="custom">Custom (URL di bawah)</option>
+          <option value="emqx">EMQX public</option>
+          <option value="mosquitto">Mosquitto test</option>
+          <option value="hivemq">HiveMQ public</option>
+        </select>
+      </label>
 
       <form className="broker-form" onSubmit={handleSubmit}>
         <label className="field broker-url-field">

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   cleanTopicPrefix,
   DEFAULT_BROKER_URL,
+  mqttProviderPreset,
   validateMeshSettings,
   validateMqttGateway,
   validateBrokerCredentials,
@@ -18,6 +19,11 @@ describe('broker defaults', () => {
     expect(validateBrokerCredentials('', '')).toEqual({ ok: true });
     expect(validateBrokerCredentials('demo-user', 'demo-password')).toEqual({ ok: true });
     expect(validateBrokerCredentials('demo-user', '')).toMatchObject({ ok: false });
+  });
+
+  it('maps provider presets to their public websocket endpoint', () => {
+    expect(mqttProviderPreset('emqx')).toEqual({ label: 'EMQX', url: 'wss://broker.emqx.io:8084/mqtt' });
+    expect(mqttProviderPreset('mosquitto')).toEqual({ label: 'Mosquitto', url: 'wss://test.mosquitto.org:8081' });
   });
 });
 
